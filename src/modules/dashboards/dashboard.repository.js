@@ -109,6 +109,40 @@ const getDateRange = (timeframe) => {
   return { startDate, endDate };
 };
 
+const COMPLETED_JOB_CARD_STATUSES = new Set([
+  'READY_FOR_DELIVERY',
+  'PAYMENT_PENDING',
+  'PAYMENT_DONE',
+  'DELIVERED'
+]);
+
+const EXCLUDED_JOB_CARD_STATUSES = new Set([
+  'REJECTED',
+  'CANCELLED'
+]);
+
+const classifyJobCardStage = (jobCard) => {
+  const statusCode = String(jobCard.currentStatus?.statusCode || '').toUpperCase();
+
+  if (EXCLUDED_JOB_CARD_STATUSES.has(statusCode)) {
+    return 'excluded';
+  }
+
+  if (COMPLETED_JOB_CARD_STATUSES.has(statusCode) || jobCard.currentStatus?.isFinal) {
+    return 'completed';
+  }
+
+  const hasActiveBayAssignment = (jobCard.workAssignments || []).some(
+    (assignment) => Boolean(assignment.bayId) && !assignment.completedAt
+  );
+
+  if (statusCode.includes('IN_PROGRESS') || hasActiveBayAssignment) {
+    return 'inProgress';
+  }
+
+  return 'waiting';
+};
+
 const getMdDashboard = async ({ timeframe = 'today', locationId } = {}) => {
   const { startDate, endDate } = getDateRange(timeframe);
   const dateFilter = {
@@ -221,11 +255,8 @@ const getMdDashboard = async ({ timeframe = 'today', locationId } = {}) => {
     }
 
     const statusCode = wa.status?.statusCode || '';
-    if (statusCode.includes('ASSIGNED')) {
-      deptMap[catName].queue++;
-    } else if (statusCode.includes('IN_PROGRESS')) {
-      deptMap[catName].active++;
-    } else if (statusCode.includes('COMPLETED')) {
+    const isInsideBay = Boolean(wa.bayId) && !wa.completedAt;
+    if (statusCode.includes('COMPLETED')) {
       deptMap[catName].done++;
 
       if (wa.startedAt && wa.completedAt) {
@@ -233,6 +264,10 @@ const getMdDashboard = async ({ timeframe = 'today', locationId } = {}) => {
         deptMap[catName].totalTime += timeDiff;
         deptMap[catName].doneCount++;
       }
+    } else if (statusCode.includes('IN_PROGRESS') || isInsideBay) {
+      deptMap[catName].active++;
+    } else if (statusCode.includes('ASSIGNED')) {
+      deptMap[catName].queue++;
     }
   });
 
@@ -256,23 +291,38 @@ const getMdDashboard = async ({ timeframe = 'today', locationId } = {}) => {
     };
   });
 
-  const jcCounts = await prisma.jobCard.groupBy({
-    by: ['currentStatusId'],
-    _count: true,
-    where: dateFilter
-  });
-  let jcActive = 0, jcQueue = 0, jcDone = 0;
-  jcCounts.forEach(jc => {
-    const status = allStatuses.find(s => s.id === jc.currentStatusId);
-    if (status) {
-      if (status.isFinal || status.statusCode === 'DELIVERED') {
-        jcDone += jc._count;
-      } else if (status.statusCode.includes('ASSIGNED') || status.statusCode.includes('PENDING')) {
-        jcQueue += jc._count;
-      } else {
-        jcActive += jc._count;
+  const jobCardsForAdvisors = await prisma.jobCard.findMany({
+    where: dateFilter,
+    select: {
+      id: true,
+      finalAmount: true,
+      totalEstimate: true,
+      currentStatus: {
+        select: { statusCode: true, isFinal: true }
+      },
+      workAssignments: {
+        where: { completedAt: null },
+        select: { bayId: true, completedAt: true }
+      },
+      gateEntry: {
+        select: {
+          assignedAdvisor: {
+            select: { id: true, fullName: true, employeeCode: true }
+          }
+        }
+      },
+      createdBy: {
+        select: { id: true, fullName: true, employeeCode: true }
       }
     }
+  });
+
+  let jcActive = 0, jcQueue = 0, jcDone = 0;
+  jobCardsForAdvisors.forEach(jc => {
+    const stage = classifyJobCardStage(jc);
+    if (stage === 'completed') jcDone++;
+    else if (stage === 'inProgress') jcActive++;
+    else if (stage === 'waiting') jcQueue++;
   });
 
   departmentPerformance.push({
@@ -316,12 +366,18 @@ const getMdDashboard = async ({ timeframe = 'today', locationId } = {}) => {
         {
           currentStatus: {
             isFinal: false,
-            statusCode: { notIn: ['CANCELLED', 'DELIVERED'] }
+            statusCode: {
+              notIn: ['CANCELLED', 'REJECTED', 'DELIVERED', 'READY_FOR_DELIVERY', 'PAYMENT_PENDING', 'PAYMENT_DONE']
+            }
           }
         },
         {
           updatedAt: { gte: startDate, lt: endDate },
-          currentStatus: { statusCode: { in: ['DELIVERED', 'READY_FOR_DELIVERY', 'WORK_COMPLETED'] } }
+          currentStatus: {
+            statusCode: {
+              in: ['DELIVERED', 'READY_FOR_DELIVERY', 'PAYMENT_PENDING', 'PAYMENT_DONE', 'WORK_COMPLETED']
+            }
+          }
         }
       ]
     },
@@ -329,6 +385,10 @@ const getMdDashboard = async ({ timeframe = 'today', locationId } = {}) => {
       id: true,
       currentStatus: {
         select: { statusCode: true, isFinal: true }
+      },
+      workAssignments: {
+        where: { completedAt: null },
+        select: { bayId: true, completedAt: true }
       }
     }
   });
@@ -350,16 +410,26 @@ const getMdDashboard = async ({ timeframe = 'today', locationId } = {}) => {
 
   activeJobCards.forEach(jc => {
     const statusCode = String(jc.currentStatus?.statusCode || '').toUpperCase();
-    if (statusCode === 'GATE_ENTRY_CREATED' || statusCode === 'JOB_CARD_PENDING' || statusCode.includes('PENDING')) {
+    const hasActiveBayAssignment = (jc.workAssignments || []).some(
+      (assignment) => Boolean(assignment.bayId) && !assignment.completedAt
+    );
+
+    if (COMPLETED_JOB_CARD_STATUSES.has(statusCode) || statusCode === 'WORK_COMPLETED') {
+      completedPipelineCount++;
+    } else if (
+      statusCode === 'GATE_ENTRY_CREATED' ||
+      statusCode === 'JOB_CARD_PENDING' ||
+      statusCode === 'JOB_CARD_CREATED' ||
+      statusCode === 'APPROVAL_PENDING' ||
+      statusCode === 'APPROVED'
+    ) {
       gatePendingCount++;
     } else if (statusCode.includes('MECHANICAL')) {
-      if (statusCode.includes('IN_PROGRESS')) mechActive++;
+      if (statusCode.includes('IN_PROGRESS') || hasActiveBayAssignment) mechActive++;
       else mechWaiting++;
     } else if (statusCode.includes('BODY_SHOP')) {
-      if (statusCode.includes('IN_PROGRESS')) bodyActive++;
+      if (statusCode.includes('IN_PROGRESS') || hasActiveBayAssignment) bodyActive++;
       else bodyWaiting++;
-    } else if (statusCode.includes('COMPLETED') || statusCode.includes('READY') || statusCode === 'DELIVERED') {
-      completedPipelineCount++;
     }
   });
 
@@ -374,7 +444,7 @@ const getMdDashboard = async ({ timeframe = 'today', locationId } = {}) => {
     where: {
       isActive: true,
       role: {
-        slug: { in: ['service-advisor', 'advisor', 'crm-team', 'crm_team'] }
+        slug: { in: ['service-advisor', 'service_advisor', 'advisor', 'crm-team', 'crm_team'] }
       },
       ...(locationId ? { locationId } : {})
     },
@@ -395,28 +465,6 @@ const getMdDashboard = async ({ timeframe = 'today', locationId } = {}) => {
     });
   });
 
-  const jobCardsForAdvisors = await prisma.jobCard.findMany({
-    where: dateFilter,
-    select: {
-      id: true,
-      finalAmount: true,
-      totalEstimate: true,
-      currentStatus: {
-        select: { statusCode: true, isFinal: true }
-      },
-      gateEntry: {
-        select: {
-          assignedAdvisor: {
-            select: { id: true, fullName: true, employeeCode: true }
-          }
-        }
-      },
-      createdBy: {
-        select: { id: true, fullName: true, employeeCode: true }
-      }
-    }
-  });
-
   jobCardsForAdvisors.forEach(jc => {
     const advisor = jc.gateEntry?.assignedAdvisor || jc.createdBy;
     if (!advisor) return;
@@ -435,14 +483,14 @@ const getMdDashboard = async ({ timeframe = 'today', locationId } = {}) => {
     }
 
     const item = advisorMap.get(advisor.id);
+    const stage = classifyJobCardStage(jc);
+    if (stage === 'excluded') return;
+
     item.totalJobCards++;
 
-    const statusCode = String(jc.currentStatus?.statusCode || '').toUpperCase();
-    const isFinal = Boolean(jc.currentStatus?.isFinal);
-
-    if (isFinal || statusCode.includes('COMPLETED') || statusCode.includes('DELIVERED') || statusCode.includes('READY')) {
+    if (stage === 'completed') {
       item.completed++;
-    } else if (statusCode.includes('IN_PROGRESS')) {
+    } else if (stage === 'inProgress') {
       item.inProgress++;
     } else {
       item.waiting++;
