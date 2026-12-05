@@ -7,29 +7,59 @@ const { getSocket } = require('../config/socket');
 let isRegistered = false;
 let isProcessing = false;
 
+const JOB_CARD_PENDING_ESCALATION_ROLES = [
+  'manager',
+  'managing-director',
+  'managing_director',
+  'floor-supervisor',
+  'floor_supervisor'
+];
+
 const buildDelayMessage = (stage) => {
   const statusName = stage.status?.statusName || stage.status?.statusCode || 'Process stage';
   const vehicleNo = stage.vehicle?.registrationNo ? ` for ${stage.vehicle.registrationNo}` : '';
   const reference = stage.jobCard?.jobCardNo || stage.gateEntry?.gateEntryNo || `stage #${stage.id}`;
+  const isJobCardPending = stage.status?.statusCode === 'JOB_CARD_PENDING';
+  const advisorName = stage.gateEntry?.assignedAdvisor?.fullName || null;
+  const advisorInfo = isJobCardPending
+    ? (advisorName ? ` (Assigned to: ${advisorName})` : ' (Unassigned)')
+    : '';
 
   return {
     title: `${statusName} delayed`,
-    message: `${statusName}${vehicleNo} has exceeded its configured time limit. Reference: ${reference}.`
+    message: `${statusName}${vehicleNo}${advisorInfo} has exceeded its configured time limit. Reference: ${reference}.`
   };
 };
 
 const resolveRecipients = async (stage, limit) => {
   const userIds = new Set();
   const roleIds = new Set();
+  const isJobCardPending = stage.status?.statusCode === 'JOB_CARD_PENDING';
 
   if (limit.recipients && Array.isArray(limit.recipients)) {
     limit.recipients.forEach(r => {
       if (r.userId) userIds.add(r.userId);
-      if (r.roleId) roleIds.add(r.roleId);
+      if (r.roleId && !isJobCardPending) roleIds.add(r.roleId);
     });
   }
 
-  if (roleIds.size > 0) {
+  if (isJobCardPending) {
+    if (stage.gateEntry?.assignedAdvisorId) {
+      userIds.add(stage.gateEntry.assignedAdvisorId);
+    }
+
+    const escalationUsers = await prisma.user.findMany({
+      where: {
+        locationId: stage.locationId,
+        isActive: true,
+        role: {
+          slug: { in: JOB_CARD_PENDING_ESCALATION_ROLES }
+        }
+      },
+      select: { id: true }
+    });
+    escalationUsers.forEach(u => userIds.add(u.id));
+  } else if (roleIds.size > 0) {
     const users = await prisma.user.findMany({
       where: {
         roleId: { in: Array.from(roleIds) },
@@ -92,7 +122,14 @@ async function runProcessStageDelayMonitorWorkflow() {
         gateEntry: {
           select: {
             id: true,
-            gateEntryNo: true
+            gateEntryNo: true,
+            assignedAdvisorId: true,
+            assignedAdvisor: {
+              select: {
+                id: true,
+                fullName: true
+              }
+            }
           }
         },
         jobCard: {
@@ -263,6 +300,9 @@ async function runProcessStageDelayMonitorWorkflow() {
                 title: notification.title,
                 message: notification.message,
                 type: 'DELAY_ALERT',
+                gateEntryId: stage.gateEntryId,
+                gateEntryNo: stage.gateEntry?.gateEntryNo || null,
+                assignedAdvisorName: stage.gateEntry?.assignedAdvisor?.fullName || null,
                 jobCardId: stage.jobCardId,
                 jobCardSlug: stage.jobCard?.slug || null,
                 jobCardNo: stage.jobCard?.jobCardNo || null,
@@ -282,6 +322,9 @@ async function runProcessStageDelayMonitorWorkflow() {
                 title: notification.title,
                 message: notification.message,
                 type: 'DELAY_ALERT',
+                gateEntryId: stage.gateEntryId,
+                gateEntryNo: stage.gateEntry?.gateEntryNo || null,
+                assignedAdvisorName: stage.gateEntry?.assignedAdvisor?.fullName || null,
                 jobCardId: stage.jobCardId,
                 jobCardSlug: stage.jobCard?.slug || null,
                 jobCardNo: stage.jobCard?.jobCardNo || null,

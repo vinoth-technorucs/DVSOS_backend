@@ -61,4 +61,28 @@ const submitExit = async (req, res, next) => {
   }
 };
 
-module.exports = { list, getBySlug, submitExit };
+const listAdvisors = async (req, res, next) => {
+  try {
+    const data = await service.listAdvisors(req.query, req.user);
+    return apiResponse(res, {
+      message: 'Advisors fetched successfully',
+      data
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const assignAdvisor = async (req, res, next) => {
+  try {
+    const data = await service.assignAdvisor(req.params.id, req.body, req.user);
+    return apiResponse(res, {
+      message: 'Advisor assigned successfully',
+      data
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+module.exports = { list, getBySlug, submitExit, listAdvisors, assignAdvisor };

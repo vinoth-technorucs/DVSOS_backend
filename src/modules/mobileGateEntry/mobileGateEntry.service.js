@@ -141,6 +141,12 @@ const isGateSecurity = (user) => {
   return hasModule(user, 'gate-security') || (user && ['gate_security', 'gatekeeper'].includes(normalizeRoleSlug(user.roleSlug)));
 };
 
+const isCrmViewer = (user) => {
+  return hasAnyModule(user, ['crm-team', 'advisor'])
+    || ['crm_team', 'advisor', 'service_advisor', 'service-advisor', 'crm', 'crm_user', 'crm_executive', 'crm_staff']
+      .includes(normalizeRoleSlug(user && user.roleSlug));
+};
+
 const isLocationScopedViewer = (user) => {
   return hasAnyModule(user, ['gate-security', 'crm-team', 'advisor', 'manager', 'managing-director'])
     || ['gate_security', 'gatekeeper', 'crm_team', 'advisor', 'crm', 'crm_user', 'crm_executive', 'crm_staff', 'manager', 'managing_director']
@@ -1134,6 +1140,7 @@ const pendingCrmEntries = async (query, user) => {
   const page = parsePositiveInt(query.page, 1);
   const limit = parsePositiveInt(query.limit, 10);
   const where = {
+    exitTime: null,
     jobCards: {
       none: {}
     }
@@ -1159,6 +1166,8 @@ const pendingCrmEntries = async (query, user) => {
     where.assignedAdvisorId = Number(user.userId);
   } else if (query.scope === 'unassigned') {
     where.assignedAdvisorId = null;
+  } else if (isCrmViewer(user) && user && user.userId && query.scope !== 'all') {
+    where.assignedAdvisorId = Number(user.userId);
   }
 
   const queryLocationId = parsePositiveInt(query.locationId, undefined);

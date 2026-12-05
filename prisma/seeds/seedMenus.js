@@ -24,6 +24,7 @@ const MENU_SEED_DATA = [
     module: 'floor-supervisor',
     menus: [
       { name: 'Floor Dashboard', path: '/floor-dashboard', icon: 'LayoutDashboard' },
+      { name: 'Vehicle Entry', path: '/gate-entry', icon: 'LogIn' },
       { name: 'Assign Mechanic', path: '/assign-mechanic', icon: 'User' },
       //{ name: 'Additional Work', path: '/additional-work', icon: 'AlertCircle' },
       { name: 'Job Cards', path: '/job-cards', icon: 'ClipboardList' },
@@ -51,6 +52,7 @@ const MENU_SEED_DATA = [
     module: 'manager',
     menus: [
       { name: 'Manager Dashboard', path: '/manager-dashboard', icon: 'LayoutDashboard' },
+      { name: 'Vehicle Entry', path: '/gate-entry', icon: 'LogIn' },
       { name: 'User Management', path: '/users', icon: 'Users' },
       { name: 'Customers', path: '/customers', icon: 'Users' },
       { name: 'Vehicles', path: '/vehicles', icon: 'Car' },
@@ -100,6 +102,7 @@ const MENU_SEED_DATA = [
       { name: 'Service Center & Location', path: '/locations', icon: 'MapPin' },
       { name: 'Role Management', path: '/roles', icon: 'ShieldCheck' },
       { name: 'User Management', path: '/users', icon: 'Users' },
+      { name: 'Vehicle Entry', path: '/gate-entry', icon: 'LogIn' },
       { name: 'Audit Logs', path: '/audit-logs', icon: 'FileText' }
     ]
   },

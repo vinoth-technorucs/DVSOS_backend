@@ -3,6 +3,7 @@ const { getSocket } = require('../../config/socket');
 const { runFcmSenderWorkflow } = require('../../jobs/fcm-sender.job');
 
 const ADVISOR_ROLE_SLUGS = ['crm-team', 'crm_team', 'advisor', 'service-advisor', 'service_advisor'];
+const UNASSIGNED_ALERT_ROLE_SLUGS = ['manager', 'managing-director', 'managing_director', 'admin', 'floor-supervisor', 'floor_supervisor'];
 
 /**
  * Get start of current day (00:00:00.000)
@@ -174,7 +175,7 @@ const notifyAssignment = async ({ advisor, gateEntry, registrationNumber, locati
           isActive: true,
           role: {
             slug: {
-              in: ['manager', 'managing-director', 'managing_director', 'admin']
+              in: UNASSIGNED_ALERT_ROLE_SLUGS
             }
           }
         },
@@ -245,6 +246,9 @@ const updateAssignedAdvisorOnJobCard = async ({ gateEntryId, createdByUserId, tx
 };
 
 module.exports = {
+  ADVISOR_ROLE_SLUGS,
+  UNASSIGNED_ALERT_ROLE_SLUGS,
+  getStartOfToday,
   assignNextAdvisor,
   notifyAssignment,
   updateAssignedAdvisorOnJobCard

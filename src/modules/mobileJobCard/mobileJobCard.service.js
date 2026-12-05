@@ -1477,6 +1477,9 @@ const pendingQueue = async (query, user) => {
   const where = buildQueueWhere(query, user);
   const activeWhere = {
     ...(where.locationId ? { locationId: where.locationId } : {}),
+    ...(isCrmViewer(user) && user && user.userId && query.scope !== 'all'
+      ? { createdById: Number(user.userId) }
+      : {}),
     OR: [
       {
         currentStatusId: null
