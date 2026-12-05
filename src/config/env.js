@@ -8,6 +8,7 @@ if (!process.env.DATABASE_URL && process.env.MSSERVER_URI) {
 
 const DEFAULT_TWILIO_WHATSAPP_FROM = 'whatsapp:+14155238886';
 const toTrimmedEnv = (value) => String(value || '').trim();
+const nodeEnv = toTrimmedEnv(process.env.NODE_ENV) || 'development';
 const normalizeWhatsAppSender = (value) => {
   const raw = toTrimmedEnv(value);
   if (!raw) return '';
@@ -20,7 +21,8 @@ const configuredWhatsappFrom = toTrimmedEnv(process.env.TWILIO_WHATSAPP_FROM);
 const legacyWhatsappFrom = toTrimmedEnv(process.env.Twiliophonenumber).toLowerCase().startsWith('whatsapp:')
   ? toTrimmedEnv(process.env.Twiliophonenumber)
   : '';
-const twilioWhatsappFrom = normalizeWhatsAppSender(configuredWhatsappFrom || legacyWhatsappFrom || DEFAULT_TWILIO_WHATSAPP_FROM);
+const fallbackWhatsappFrom = nodeEnv === 'production' ? '' : DEFAULT_TWILIO_WHATSAPP_FROM;
+const twilioWhatsappFrom = normalizeWhatsAppSender(configuredWhatsappFrom || legacyWhatsappFrom || fallbackWhatsappFrom);
 
 const requiredEnv = ['DATABASE_URL', 'JWT_SECRET'];
 
@@ -60,7 +62,7 @@ if (missingTwilio.length > 0) {
 }
 
 module.exports = {
-  nodeEnv: process.env.NODE_ENV || 'development',
+  nodeEnv,
   port: Number(process.env.PORT || 5000),
   appName: process.env.APP_NAME || 'DVSOS Backend',
   apiPrefix: process.env.API_PREFIX || '/api',
@@ -83,7 +85,7 @@ module.exports = {
     authToken: twilioAuthToken,
     whatsappFrom: twilioWhatsappFrom,
     whatsappContentSid: toTrimmedEnv(process.env.TWILIO_WHATSAPP_CONTENT_SID) || null,
-    testMobile: toTrimmedEnv(process.env.TWILIO_TEST_MOBILE) || '9952656498',
+    testMobile: toTrimmedEnv(process.env.TWILIO_TEST_MOBILE) || null,
     statusCallbackUrl: toTrimmedEnv(process.env.TWILIO_STATUS_CALLBACK_URL) || null
   },
   smtp: {

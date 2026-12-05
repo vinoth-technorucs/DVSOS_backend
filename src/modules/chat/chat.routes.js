@@ -1,9 +1,9 @@
 const router = require('express').Router();
 const controller = require('./chat.controller');
 const { authenticate } = require('../../common/middleware/auth.middleware');
+const { validateTwilioWebhook } = require('../../common/middleware/twilioWebhook.middleware');
 
-// Public status callback webhook from Twilio
-router.post('/twilio/status', controller.twilioStatusWebhook);
+router.post('/twilio/status', validateTwilioWebhook, controller.twilioStatusWebhook);
 
 router.use(authenticate);
 

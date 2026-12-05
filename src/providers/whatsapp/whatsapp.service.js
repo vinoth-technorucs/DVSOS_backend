@@ -104,7 +104,7 @@ const sendAdditionalWorkApproval = async ({ jobCard, approval, services, explana
   const isSandbox = (env.twilio.whatsappFrom || '').includes('+14155238886');
   const recipientMobile = (isSandbox && env.twilio.testMobile)
     ? env.twilio.testMobile
-    : (jobCard.customer?.mobileNo || env.twilio.testMobile || '9952656498');
+    : (jobCard.customer?.mobileNo || '');
   const resolvedVoiceNoteUrl = voiceNoteUrl || (Array.isArray(mediaUrl) ? mediaUrl[0] : mediaUrl) || null;
   const customerName = jobCard.customer?.fullName || 'Customer';
   const vehicleNo = jobCard.vehicle?.registrationNo || 'your vehicle';
@@ -174,8 +174,10 @@ const validateTwilioRequest = (req) => {
     return false;
   }
 
-  const protocol = req.headers['x-forwarded-proto'] || req.protocol;
-  const host = req.headers['x-forwarded-host'] || req.get('host');
+  const forwardedProto = req.headers['x-forwarded-proto'];
+  const protocol = (forwardedProto ? String(forwardedProto).split(',')[0].trim() : req.protocol) || 'https';
+  const forwardedHost = req.headers['x-forwarded-host'];
+  const host = (forwardedHost ? String(forwardedHost).split(',')[0].trim() : req.get('host')) || '';
   const url = `${protocol}://${host}${req.originalUrl}`;
 
   return twilio.validateRequest(env.twilio.authToken, signature, url, req.body || {});

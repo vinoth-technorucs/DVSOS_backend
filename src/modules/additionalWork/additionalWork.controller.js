@@ -48,13 +48,20 @@ const createRequest = async (req, res, next) => {
   }
 };
 
+const escapeXml = (value) => String(value || '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&apos;');
+
 const twilioWebhook = async (req, res, next) => {
   try {
     const data = await service.handleTwilioWebhook(req);
 
     if (data.replyText) {
       res.type('text/xml');
-      return res.status(200).send(`<?xml version="1.0" encoding="UTF-8"?><Response><Message>${data.replyText}</Message></Response>`);
+      return res.status(200).send(`<?xml version="1.0" encoding="UTF-8"?><Response><Message>${escapeXml(data.replyText)}</Message></Response>`);
     }
 
     return apiResponse(res, {

@@ -2,7 +2,7 @@ const crypto = require('crypto');
 const prisma = require('../../config/db');
 const env = require('../../config/env');
 const { STATUS_MODULE_CODES, resolveStatusFromCodes, resolveStatusIdFromCodes } = require('../../common/utils/status.util');
-const { validateTwilioRequest, sendAdditionalWorkApproval } = require('../../providers/whatsapp/whatsapp.service');
+const { sendAdditionalWorkApproval } = require('../../providers/whatsapp/whatsapp.service');
 const { createStorageProvider } = require('../../providers/storage/storage.provider');
 const { refreshJobCardStatus } = require('../jobCards/jobCard.service');
 const { DEPARTMENT_ORDER, DEPARTMENT_ALIASES, normalizeDepartment } = require('../../common/utils/department.util');
@@ -1306,19 +1306,6 @@ const handleTwilioWebhook = async (req) => {
                   { alternateMobileNo: { contains: mobileDigits } }
                 ]
               }
-            }
-          },
-          orderBy: { createdAt: 'desc' },
-          include: includeOptions
-        });
-      }
-
-      if (!approval) {
-        approval = await tx.jobCardApproval.findFirst({
-          where: {
-            approvalType: APPROVAL_TYPE_ADDITIONAL_WORK,
-            status: {
-              statusCode: 'PENDING'
             }
           },
           orderBy: { createdAt: 'desc' },

@@ -561,7 +561,7 @@ const sendAdvisorReply = async ({
   const isSandbox = (env.twilio.whatsappFrom || '').includes('+14155238886');
   const targetMobile = (isSandbox && env.twilio.testMobile)
     ? env.twilio.testMobile
-    : (customerMobile || env.twilio.testMobile || '9952656498');
+    : customerMobile;
 
   // WhatsApp Message Body
   let fallbackBody = cleanText;
