@@ -17,5 +17,7 @@ prisma/add-module-status-slugs.sql
 prisma/add-state-district-slugs.sql
 prisma/add-user-slugs.sql
 prisma/ensureSeedSchema.js
+prisma/dumps/*.json
+prisma/dumps/*.sql
 
 

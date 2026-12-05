@@ -9,7 +9,10 @@
     "seed": "prisma db seed",
     "postinstall": "prisma generate",
     "prisma:generate": "prisma generate",
-    "prisma:migrate": "prisma migrate dev"
+    "prisma:migrate": "prisma migrate dev",
+    "db:dump": "node prisma/dumps/exportDump.js",
+    "db:dump-prod": "node prisma/dumps/exportDump.js --full",
+    "db:push-dump": "node prisma/dumps/pushDump.js"
   },
   "prisma": {
     "seed": "node prisma/seeds/seed.js"
