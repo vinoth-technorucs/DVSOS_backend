@@ -245,11 +245,14 @@ const updateAssignedAdvisorOnJobCard = async ({ gateEntryId, createdByUserId, tx
   }
 };
 
+const notifyGateEntryCreated = notifyAssignment;
+
 module.exports = {
   ADVISOR_ROLE_SLUGS,
   UNASSIGNED_ALERT_ROLE_SLUGS,
   getStartOfToday,
   assignNextAdvisor,
   notifyAssignment,
+  notifyGateEntryCreated,
   updateAssignedAdvisorOnJobCard
 };

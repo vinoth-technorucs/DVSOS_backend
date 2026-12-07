@@ -11,7 +11,7 @@ const {
   resolveStatusIdFromCodes
 } = require('../../common/utils/status.util');
 const { startStage } = require('../processStageTracking/processStageTracking.service');
-const { assignNextAdvisor, notifyAssignment } = require('../advisorAssignment/advisorAssignment.service');
+const { assignNextAdvisor, notifyGateEntryCreated } = require('../advisorAssignment/advisorAssignment.service');
 
 const ENTRY_STATUS_CODES = ['ACTIVE', 'OPEN', 'ENTERED', 'ENTRY_CREATED'];
 const EXIT_STATUS_CODES = ['EXITED', 'CLOSED'];
@@ -493,7 +493,7 @@ const createGateEntry = async (payload, user) => {
 
   const auditModuleId = await resolveGateEntryAuditModuleId(user.userId);
 
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     let customer = existingVehicle ? existingVehicle.customer : existingCustomerByMobile;
     let vehicle = existingVehicle;
     let isNewCustomer = false;
@@ -641,12 +641,16 @@ const createGateEntry = async (payload, user) => {
     };
   }, { maxWait: 20000, timeout: 50000 });
 
-  notifyAssignment({
-    advisor: result.assignedAdvisor,
-    gateEntry: { id: result.gateEntryId, gateEntryNo: result.gateEntryNo },
-    registrationNumber: result.normalizedRegistrationNumber,
-    locationId
-  }).catch((err) => console.warn('Failed to send assignment notification:', err?.message));
+  try {
+    await notifyGateEntryCreated({
+      advisor: result.assignedAdvisor,
+      gateEntry: { id: result.gateEntryId, gateEntryNo: result.gateEntryNo },
+      registrationNumber: result.normalizedRegistrationNumber,
+      locationId
+    });
+  } catch (err) {
+    console.warn('Failed to send gate entry notification:', err?.message);
+  }
 
   return result;
 };
