@@ -33,6 +33,7 @@ const startServer = async () => {
 
     server.listen(env.port, () => {
       console.info(`${env.appName} running on port ${env.port}`);
+      console.info(`Swagger docs available at http://localhost:${env.port}/api-docs`);
     });
   } catch (error) {
     console.error('Failed to start server:', error.message);

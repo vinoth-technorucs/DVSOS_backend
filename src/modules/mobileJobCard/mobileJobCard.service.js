@@ -12,7 +12,7 @@ const { completeStage } = require('../processStageTracking/processStageTracking.
 const { startNextAssignmentPendingStage, syncAssignmentPendingStages } = require('../processStageTracking/departmentAssignmentStage.service');
 const { getServiceDepartment, normalizeDepartment } = require('../../common/utils/department.util');
 const jobCardService = require('../jobCards/jobCard.service');
-const { updateAssignedAdvisorOnJobCard } = require('../advisorAssignment/advisorAssignment.service');
+const { updateAssignedAdvisorOnJobCard, notifyJobCardCreated } = require('../advisorAssignment/advisorAssignment.service');
 
 const JOB_CARD_CREATED_STATUS_CODES = ['JOB_CARD_CREATED', 'CREATED'];
 const JOB_CARD_APPROVED_STATUS_CODES = ['APPROVED'];
@@ -1882,7 +1882,7 @@ const createFromGateEntry = async (payload, user, files = []) => {
   const uploadedPhotos = await uploadVehiclePhotos(files, user.userId, payload.photoCategories);
   const auditModuleId = await resolveJobCardAuditModuleId(user.userId);
 
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const existingJobCard = await tx.jobCard.findFirst({
       where: { gateEntryId: gateEntry.id },
       select: {
@@ -2324,6 +2324,26 @@ const createFromGateEntry = async (payload, user, files = []) => {
       nextAction: customerApprovalDecision ? `CUSTOMER_${customerApprovalDecision}` : 'JOB_CARD_CREATED'
     };
   }, { maxWait: 20000, timeout: 50000 });
+
+  try {
+    await notifyJobCardCreated({
+      jobCard: {
+        id: result.jobCard.id,
+        jobCardNo: result.jobCard.jobCardNo
+      },
+      gateEntry: {
+        id: gateEntry.id,
+        gateEntryNo: gateEntry.gateEntryNo
+      },
+      registrationNumber: result.jobCard.vehicle?.registrationNumber || gateEntry.gateEntryNo,
+      locationId: gateEntry.locationId,
+      createdByUserId: user.userId
+    });
+  } catch (err) {
+    console.warn('Failed to send job card notification:', err?.message);
+  }
+
+  return result;
 };
 
 const updateFromMobile = async (id, payload, user, files = []) => {

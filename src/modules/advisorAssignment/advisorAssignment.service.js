@@ -4,6 +4,7 @@ const { runFcmSenderWorkflow } = require('../../jobs/fcm-sender.job');
 
 const ADVISOR_ROLE_SLUGS = ['crm-team', 'crm_team', 'advisor', 'service-advisor', 'service_advisor'];
 const UNASSIGNED_ALERT_ROLE_SLUGS = ['manager', 'managing-director', 'managing_director', 'admin', 'floor-supervisor', 'floor_supervisor'];
+const JOB_CARD_NOTIFY_ROLE_SLUGS = ['floor-supervisor', 'floor_supervisor'];
 
 /**
  * Get start of current day (00:00:00.000)
@@ -247,6 +248,92 @@ const updateAssignedAdvisorOnJobCard = async ({ gateEntryId, createdByUserId, tx
 
 const notifyGateEntryCreated = notifyAssignment;
 
+/**
+ * After a job card is created, notify floor supervisors at that location
+ * and send the push immediately using user_device_tokens.token.
+ */
+const notifyJobCardCreated = async ({ jobCard, gateEntry, registrationNumber, locationId, createdByUserId }) => {
+  const numLocationId = Number(locationId);
+
+  try {
+    const recipients = await prisma.user.findMany({
+      where: {
+        locationId: numLocationId,
+        isActive: true,
+        ...(createdByUserId ? { id: { not: Number(createdByUserId) } } : {}),
+        role: {
+          slug: {
+            in: JOB_CARD_NOTIFY_ROLE_SLUGS
+          }
+        }
+      },
+      select: { id: true, fullName: true }
+    });
+
+    if (recipients.length === 0) {
+      return;
+    }
+
+    const io = getSocket();
+    const title = 'Job Card Created';
+    const message = `Job card ${jobCard.jobCardNo} created for vehicle ${registrationNumber} (Entry #${gateEntry.gateEntryNo}).`;
+
+    for (const recipient of recipients) {
+      const notification = await prisma.notification.create({
+        data: {
+          userId: recipient.id,
+          locationId: numLocationId,
+          gateEntryId: gateEntry.id,
+          jobCardId: jobCard.id,
+          title,
+          message,
+          type: 'JOB_CARD_CREATED',
+          sentAt: null,
+          retryCount: 0
+        }
+      });
+
+      if (io) {
+        const notifPayload = {
+          id: notification.id,
+          title: notification.title,
+          message: notification.message,
+          gateEntryId: gateEntry.id,
+          gateEntryNo: gateEntry.gateEntryNo,
+          jobCardId: jobCard.id,
+          jobCardNo: jobCard.jobCardNo,
+          registrationNumber,
+          createdAt: notification.createdAt
+        };
+        io.to(`user:${recipient.id}`).emit('new-notification', notifPayload);
+        io.to(`user:${recipient.id}`).emit('notification-created', notifPayload);
+      }
+    }
+
+    const deviceTokens = await prisma.userDeviceToken.findMany({
+      where: {
+        userId: { in: recipients.map((recipient) => recipient.id) },
+        isActive: true,
+        platform: { in: ['android', 'ios', 'ANDROID', 'IOS'] }
+      },
+      select: {
+        userId: true,
+        token: true
+      }
+    });
+
+    if (deviceTokens.length === 0) {
+      console.warn(`[Job Card Notify] No active FCM token in user_device_tokens for job card ${jobCard.jobCardNo}.`);
+    }
+
+    runFcmSenderWorkflow().catch((fcmErr) => {
+      console.warn('Immediate FCM dispatch warning:', fcmErr?.message);
+    });
+  } catch (error) {
+    console.warn('Failed to send job card notification:', error?.message);
+  }
+};
+
 module.exports = {
   ADVISOR_ROLE_SLUGS,
   UNASSIGNED_ALERT_ROLE_SLUGS,
@@ -254,5 +341,6 @@ module.exports = {
   assignNextAdvisor,
   notifyAssignment,
   notifyGateEntryCreated,
+  notifyJobCardCreated,
   updateAssignedAdvisorOnJobCard
 };
