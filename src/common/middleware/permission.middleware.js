@@ -26,12 +26,13 @@ const permissionMiddleware = (menuPathOrOptions, actionArg) => {
   const options = menuPathOrOptions && typeof menuPathOrOptions === 'object' && !Array.isArray(menuPathOrOptions)
     ? menuPathOrOptions || {}
     : { menuPath: menuPathOrOptions, action: actionArg };
-  const { menuPath, action } = options;
+  const { menuPath, action, actions } = options;
   const menuPaths = Array.isArray(options.menuPaths)
     ? options.menuPaths
     : Array.isArray(menuPath)
       ? menuPath
       : [menuPath];
+  const requestedActions = Array.isArray(actions) ? actions : action ? [action] : [];
 
   return async (req, res, next) => {
     try {
@@ -49,9 +50,14 @@ const permissionMiddleware = (menuPathOrOptions, actionArg) => {
         return respond(res, 403, 'User role is required for permission check');
       }
 
-      if (!action || !ALLOWED_ACTIONS.has(action)) {
+      const validActions = requestedActions.filter((item) => ALLOWED_ACTIONS.has(item));
+      if (validActions.length === 0 || validActions.length !== requestedActions.length) {
         return respond(res, 403, 'Invalid permission action');
       }
+
+      const actionFilter = validActions.length === 1
+        ? { [validActions[0]]: true }
+        : { OR: validActions.map((item) => ({ [item]: true })) };
 
       const permission = await prisma.roleMenuPermission.findFirst({
         where: {
@@ -62,7 +68,7 @@ const permissionMiddleware = (menuPathOrOptions, actionArg) => {
             },
             isActive: true
           },
-          [action]: true
+          ...actionFilter
         },
         select: { id: true }
       });

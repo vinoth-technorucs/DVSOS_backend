@@ -1,4 +1,4 @@
-const { createValidation } = require('../common');
+const { createValidation, apiResponse } = require('../common');
 
 const validation = createValidation([
   { name: 'categoryId', type: 'int' },
@@ -17,6 +17,47 @@ validation.validateIdentifierParam = (req, res, next) => {
 
   if (!isValidId && !isValidSlug) {
     return validation.validateIdParam(req, res, next);
+  }
+
+  return next();
+};
+
+validation.validateBulkDeletePayload = (req, res, next) => {
+  const { ids } = req.body || {};
+
+  if (!Array.isArray(ids) || ids.length === 0) {
+    return apiResponse(res, {
+      statusCode: 400,
+      success: false,
+      message: 'ids array is required and must contain at least one service item ID',
+      data: {},
+      meta: {}
+    });
+  }
+
+  if (ids.length > 500) {
+    return apiResponse(res, {
+      statusCode: 400,
+      success: false,
+      message: 'Cannot delete more than 500 service items at once',
+      data: {},
+      meta: {}
+    });
+  }
+
+  const invalidId = ids.find((value) => {
+    const num = Number(value);
+    return !Number.isInteger(num) || num <= 0;
+  });
+
+  if (invalidId !== undefined) {
+    return apiResponse(res, {
+      statusCode: 400,
+      success: false,
+      message: 'All ids must be valid positive integers',
+      data: {},
+      meta: {}
+    });
   }
 
   return next();
