@@ -28,9 +28,9 @@ const updateServiceItem = async (req, res, next) => {
   }
 };
 
-const listServiceItems = async (req, res, next) => {
+const handleListServiceItems = (serviceMethod) => async (req, res, next) => {
   try {
-    const { serviceItems, meta } = await serviceItemService.listServiceItems(req.query, req.user);
+    const { serviceItems, meta } = await serviceMethod(req.query, req.user);
 
     return apiResponse(res, {
       message: 'Service items fetched successfully',
@@ -41,6 +41,9 @@ const listServiceItems = async (req, res, next) => {
     return next(error);
   }
 };
+
+const listServiceItems = handleListServiceItems(serviceItemService.listServiceItems);
+const listCrmServiceItems = handleListServiceItems(serviceItemService.listCrmServiceItems);
 
 const getServiceItemDetail = async (req, res, next) => {
   try {
@@ -74,6 +77,7 @@ module.exports = {
   createServiceItem,
   updateServiceItem,
   listServiceItems,
+  listCrmServiceItems,
   getServiceItemDetail,
   updateServiceItemStatus
 };

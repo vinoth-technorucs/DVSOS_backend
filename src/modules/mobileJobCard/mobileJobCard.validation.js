@@ -70,6 +70,62 @@ const validateIdParam = (req, res, next) => {
   return next();
 };
 
+const validateServiceItemsList = (serviceItems) => {
+  for (const item of serviceItems) {
+    const serviceItemId = getServiceItemId(item);
+    const quantity = Number(isPlainObject(item) && item.quantity !== undefined ? item.quantity : 1);
+
+    if (!Number.isInteger(serviceItemId) || serviceItemId <= 0) {
+      return 'Each service item must have a valid serviceItemId';
+    }
+
+    if (!Number.isInteger(quantity) || quantity <= 0) {
+      return 'Service item quantity must be a positive integer';
+    }
+
+    if (isPlainObject(item)) {
+      const rawPrice = item.price ?? item.unitPrice ?? item.amount ?? item.customPrice;
+      if (rawPrice !== undefined && rawPrice !== null && rawPrice !== '') {
+        const priceNum = Number(rawPrice);
+        if (!Number.isFinite(priceNum) || priceNum < 0) {
+          return 'Service item price cannot be less than zero';
+        }
+      }
+    }
+  }
+
+  return null;
+};
+
+const validateBillingObject = (billing) => {
+  if (billing === undefined) {
+    return null;
+  }
+
+  if (!isPlainObject(billing)) {
+    return 'billing must be an object';
+  }
+
+  const nonNegativeFields = [
+    [billing.serviceSubtotal ?? billing.serviceCharges ?? billing.subtotal, 'Service subtotal'],
+    [billing.discountAmount ?? billing.discount, 'Discount amount'],
+    [billing.taxRate, 'Tax rate'],
+    [billing.taxAmount, 'Tax amount'],
+    [billing.finalAmount, 'Final amount']
+  ];
+
+  for (const [rawValue, label] of nonNegativeFields) {
+    if (rawValue !== undefined && rawValue !== null && rawValue !== '') {
+      const numericValue = Number(rawValue);
+      if (!Number.isFinite(numericValue) || numericValue < 0) {
+        return `${label} cannot be less than zero`;
+      }
+    }
+  }
+
+  return null;
+};
+
 const validateCreateJobCardPayload = (req, res, next) => {
   const { gateEntryId, expectedDeliveryAt, serviceItems, vehicleInfo, customerInfo, billing, photoCategories } = req.body || {};
   const billingObject = isPlainObject(billing) ? billing : {};
@@ -97,17 +153,9 @@ const validateCreateJobCardPayload = (req, res, next) => {
     return sendValidationError(res, 'At least one service item is required');
   }
 
-  for (const item of serviceItems) {
-    const serviceItemId = getServiceItemId(item);
-    const quantity = Number(isPlainObject(item) && item.quantity !== undefined ? item.quantity : 1);
-
-    if (!Number.isInteger(serviceItemId) || serviceItemId <= 0) {
-      return sendValidationError(res, 'Each service item must have a valid serviceItemId');
-    }
-
-    if (!Number.isInteger(quantity) || quantity <= 0) {
-      return sendValidationError(res, 'Service item quantity must be a positive integer');
-    }
+  const serviceItemsError = validateServiceItemsList(serviceItems);
+  if (serviceItemsError) {
+    return sendValidationError(res, serviceItemsError);
   }
 
   if (vehicleInfo !== undefined && !isPlainObject(vehicleInfo)) {
@@ -118,17 +166,9 @@ const validateCreateJobCardPayload = (req, res, next) => {
     return sendValidationError(res, 'customerInfo must be an object');
   }
 
-  if (billing !== undefined) {
-    if (!isPlainObject(billing)) {
-      return sendValidationError(res, 'billing must be an object');
-    }
-    const discountValue = billing.discountAmount !== undefined ? billing.discountAmount : billing.discount;
-    if (discountValue !== undefined) {
-      const discountNum = Number(discountValue);
-      if (Number.isNaN(discountNum) || discountNum < 0) {
-        return sendValidationError(res, 'Discount amount cannot be less than zero');
-      }
-    }
+  const billingError = validateBillingObject(billing);
+  if (billingError) {
+    return sendValidationError(res, billingError);
   }
 
   if (photoCategories !== undefined && !Array.isArray(photoCategories)) {
@@ -186,17 +226,9 @@ const validateUpdateJobCardPayload = (req, res, next) => {
     if (!Array.isArray(serviceItems)) {
       return sendValidationError(res, 'serviceItems must be an array');
     }
-    for (const item of serviceItems) {
-      const serviceItemId = getServiceItemId(item);
-      const quantity = Number(isPlainObject(item) && item.quantity !== undefined ? item.quantity : 1);
-
-      if (!Number.isInteger(serviceItemId) || serviceItemId <= 0) {
-        return sendValidationError(res, 'Each service item must have a valid serviceItemId');
-      }
-
-      if (!Number.isInteger(quantity) || quantity <= 0) {
-        return sendValidationError(res, 'Service item quantity must be a positive integer');
-      }
+    const serviceItemsError = validateServiceItemsList(serviceItems);
+    if (serviceItemsError) {
+      return sendValidationError(res, serviceItemsError);
     }
   }
 
@@ -208,17 +240,9 @@ const validateUpdateJobCardPayload = (req, res, next) => {
     return sendValidationError(res, 'customerInfo must be an object');
   }
 
-  if (billing !== undefined) {
-    if (!isPlainObject(billing)) {
-      return sendValidationError(res, 'billing must be an object');
-    }
-    const discountValue = billing.discountAmount !== undefined ? billing.discountAmount : billing.discount;
-    if (discountValue !== undefined) {
-      const discountNum = Number(discountValue);
-      if (Number.isNaN(discountNum) || discountNum < 0) {
-        return sendValidationError(res, 'Discount amount cannot be less than zero');
-      }
-    }
+  const billingError = validateBillingObject(billing);
+  if (billingError) {
+    return sendValidationError(res, billingError);
   }
 
   if (photoCategories !== undefined && !Array.isArray(photoCategories)) {

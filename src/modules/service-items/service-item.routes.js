@@ -19,7 +19,7 @@ router.patch('/status/:id', canUpdateItems, validateIdParam, validateStatusPaylo
 
 const crmRouter = require('express').Router();
 crmRouter.use(authenticate);
-crmRouter.get('/list', serviceItemController.listServiceItems);
+crmRouter.get('/list', serviceItemController.listCrmServiceItems);
 
 module.exports = {
   serviceItemRoutes: router,

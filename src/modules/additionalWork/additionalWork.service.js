@@ -7,6 +7,7 @@ const { createStorageProvider } = require('../../providers/storage/storage.provi
 const { refreshJobCardStatus } = require('../jobCards/jobCard.service');
 const { DEPARTMENT_ORDER, DEPARTMENT_ALIASES, normalizeDepartment } = require('../../common/utils/department.util');
 const { createAuditLog } = require('../../common/utils/audit.util');
+const { calculateBillingSummary, toOptionalNonNegativeNumber } = require('../../common/utils/billing.util');
 const chatService = require('../chat/chat.service');
 
 const storageProvider = createStorageProvider();
@@ -419,13 +420,15 @@ const normalizeServiceSelections = (serviceItems) => {
       'serviceItemId'
     );
     const quantity = Math.max(1, Number(typeof item === 'object' && item.quantity !== undefined ? item.quantity : 1) || 1);
+    const rawPrice = typeof item === 'object' ? (item.price ?? item.unitPrice ?? item.amount ?? item.customPrice) : undefined;
+    const price = toOptionalNonNegativeNumber(rawPrice, 'serviceItem price');
 
     if (seen.has(serviceItemId)) {
       throw createHttpError(400, 'Duplicate additional service items are not allowed');
     }
     seen.add(serviceItemId);
 
-    return { serviceItemId, quantity };
+    return { serviceItemId, quantity, price };
   });
 };
 
@@ -714,13 +717,21 @@ const buildJobCardResource = (jobCard) => {
   };
 };
 
-const listAvailableServiceItems = async (tx, department) => {
+const listAvailableServiceItems = async (tx, department, search = '') => {
+  const trimmedSearch = String(search || '').trim();
   const allItems = await tx.serviceItem.findMany({
     where: {
       isActive: true,
       category: {
         isActive: true
-      }
+      },
+      ...(trimmedSearch ? {
+        OR: [
+          { name: { contains: trimmedSearch } },
+          { slug: { contains: trimmedSearch } },
+          { description: { contains: trimmedSearch } }
+        ]
+      } : {})
     },
     include: {
       category: true
@@ -744,6 +755,7 @@ const getContext = async (jobCardIdentifier, query, user) => {
   await ensureAdditionalWorkSchema();
 
   const department = getDepartmentForUser(user, query.department || query.category);
+  const search = query.search ? String(query.search).trim() : '';
 
   const jobCard = await getJobCardForAdditionalWork(prisma, jobCardIdentifier, user);
 
@@ -751,7 +763,7 @@ const getContext = async (jobCardIdentifier, query, user) => {
     throw createHttpError(404, 'Job card not found');
   }
 
-  const serviceItems = (await listAvailableServiceItems(prisma, department)) || [];
+  const serviceItems = (await listAvailableServiceItems(prisma, department, search)) || [];
   const pendingApproval = await getLatestPendingAdditionalApproval(prisma, jobCard.id);
 
   const parentCandidates = (jobCard.services || []).filter((service) => service && !service.isAdditional);
@@ -840,9 +852,16 @@ const createRequest = async (jobCardIdentifier, payload, user) => {
     const pendingApprovalStatus = await resolveRequiredStatus(tx, STATUS_MODULE_CODES.APPROVAL_STATUS, ['PENDING'], 'Pending approval');
     const pendingServiceStatusId = await resolveRequiredStatusId(tx, STATUS_MODULE_CODES.JOB_CARD_SERVICE, ['PENDING'], 'Pending job card service');
     const approvalCode = await generateApprovalCode(tx);
-    const totalAmount = selections.reduce((sum, selection) => {
+    const resolveLinePrice = (selection) => {
       const serviceItem = serviceItemMap.get(selection.serviceItemId);
-      return sum + (Number(serviceItem.defaultPrice) * selection.quantity);
+      if (selection.price !== undefined && selection.price !== null && Number(selection.price) >= 0) {
+        return Number(selection.price);
+      }
+      return Number(serviceItem.defaultPrice);
+    };
+
+    const totalAmount = selections.reduce((sum, selection) => {
+      return sum + (resolveLinePrice(selection) * selection.quantity);
     }, 0);
 
     const approval = await tx.jobCardApproval.create({
@@ -882,7 +901,7 @@ const createRequest = async (jobCardIdentifier, payload, user) => {
           approvalStatusId: pendingApprovalStatus.id,
           serviceStatusId: pendingServiceStatusId,
           serviceName: serviceItem.name,
-          price: Number(serviceItem.defaultPrice),
+          price: resolveLinePrice(selection),
           quantity: selection.quantity,
           isAdditional: true,
           createdById: user && user.userId ? user.userId : null
@@ -900,13 +919,46 @@ const createRequest = async (jobCardIdentifier, payload, user) => {
       createdServices.push(createdService);
     }
 
+    const billingPayload = payload.billing && typeof payload.billing === 'object' ? payload.billing : null;
+    const jobCardUpdateData = {};
     if (expectedDeliveryAt) {
+      jobCardUpdateData.expectedDeliveryAt = expectedDeliveryAt;
+    }
+
+    if (billingPayload) {
+      const existingApprovedSubtotal = (jobCard.services || [])
+        .filter((s) => s.approvalStatus?.statusCode !== 'REJECTED' && !['REJECTED', 'CANCELLED'].includes(s.serviceStatus?.statusCode))
+        .reduce((sum, s) => sum + (Number(s.price) * (s.quantity || 1)), 0);
+
+      const mergedBillingInput = {
+        taxRate: billingPayload.taxRate !== undefined ? billingPayload.taxRate : (jobCard.taxRate ?? 0),
+        discountAmount: billingPayload.discountAmount !== undefined
+          ? billingPayload.discountAmount
+          : (billingPayload.discount !== undefined ? billingPayload.discount : (jobCard.discountAmount ?? 0)),
+        ...billingPayload
+      };
+      const billingSummary = calculateBillingSummary(
+        mergedBillingInput,
+        existingApprovedSubtotal,
+        Number(jobCard.taxRate || 0)
+      );
+
+      jobCardUpdateData.serviceSubtotal = billingSummary.serviceSubtotal;
+      jobCardUpdateData.taxRate = billingSummary.taxRate;
+      jobCardUpdateData.taxAmount = billingSummary.taxAmount;
+      jobCardUpdateData.discountAmount = billingSummary.discountAmount;
+      jobCardUpdateData.finalAmount = billingSummary.finalAmount;
+      jobCardUpdateData.totalEstimate = billingSummary.finalAmount;
+      if (billingSummary.discountReason !== undefined) {
+        jobCardUpdateData.discountReason = billingSummary.discountReason;
+      }
+    }
+
+    if (Object.keys(jobCardUpdateData).length > 0) {
+      jobCardUpdateData.modifiedById = user && user.userId ? user.userId : null;
       await tx.jobCard.update({
         where: { id: jobCard.id },
-        data: {
-          expectedDeliveryAt,
-          modifiedById: user && user.userId ? user.userId : null
-        }
+        data: jobCardUpdateData
       });
     }
 
@@ -1400,27 +1452,32 @@ const handleTwilioWebhook = async (req) => {
     const activeServices = await tx.jobCardService.findMany({
       where: {
         jobCardId: approval.jobCardId,
-        approvalStatus: {
-          statusCode: { not: 'REJECTED' }
-        }
+        OR: [
+          { approvalStatusId: null },
+          { approvalStatus: { statusCode: { not: 'REJECTED' } } }
+        ]
       },
       select: { price: true, quantity: true }
     });
 
-    const serviceSubtotal = activeServices.reduce((sum, s) => sum + (Number(s.price) * s.quantity), 0);
-    const taxRate = Number(approval.jobCard.taxRate || 0);
-    const discountAmount = Number(approval.jobCard.discountAmount || 0);
-    const taxableAmount = Math.max(0, serviceSubtotal - discountAmount);
-    const taxAmount = (taxableAmount * taxRate) / 100;
-    const finalAmount = taxableAmount + taxAmount;
+    const computedSubtotal = activeServices.reduce((sum, s) => sum + (Number(s.price) * s.quantity), 0);
+    const billingSummary = calculateBillingSummary(
+      {
+        taxRate: approval.jobCard.taxRate ?? 0,
+        discountAmount: approval.jobCard.discountAmount ?? 0
+      },
+      computedSubtotal,
+      0
+    );
 
     await tx.jobCard.update({
       where: { id: approval.jobCardId },
       data: {
         approvalStatusId: approvalStatus.id,
-        serviceSubtotal,
-        taxAmount,
-        finalAmount
+        serviceSubtotal: billingSummary.serviceSubtotal,
+        taxAmount: billingSummary.taxAmount,
+        finalAmount: billingSummary.finalAmount,
+        totalEstimate: billingSummary.finalAmount
       }
     });
 

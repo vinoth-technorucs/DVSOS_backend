@@ -28,9 +28,9 @@ const updateCategory = async (req, res, next) => {
   }
 };
 
-const listCategories = async (req, res, next) => {
+const handleListCategories = (serviceMethod) => async (req, res, next) => {
   try {
-    const { categories, meta } = await categoryService.listCategories(req.query, req.user);
+    const { categories, meta } = await serviceMethod(req.query, req.user);
 
     return apiResponse(res, {
       message: 'Service categories fetched successfully',
@@ -41,6 +41,9 @@ const listCategories = async (req, res, next) => {
     return next(error);
   }
 };
+
+const listCategories = handleListCategories(categoryService.listCategories);
+const listCrmCategories = handleListCategories(categoryService.listCrmCategories);
 
 const getCategoryDetail = async (req, res, next) => {
   try {
@@ -74,6 +77,7 @@ module.exports = {
   createCategory,
   updateCategory,
   listCategories,
+  listCrmCategories,
   getCategoryDetail,
   updateCategoryStatus
 };

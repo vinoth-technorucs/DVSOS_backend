@@ -6,6 +6,7 @@ const { createAuditLog, buildChangeDetails } = require('../../common/utils/audit
 const { DEPARTMENT_ORDER, DEPARTMENT_ALIASES, normalizeDepartment, getServiceDepartment } = require('../../common/utils/department.util');
 const { syncAssignmentPendingStages, skipDepartmentAssignmentPendingStage } = require('../processStageTracking/departmentAssignmentStage.service');
 const { startStage, completeStage } = require('../processStageTracking/processStageTracking.service');
+const { calculateBillingSummary, toOptionalNonNegativeNumber } = require('../../common/utils/billing.util');
 const { createStorageProvider } = require('../../providers/storage/storage.provider');
 
 const storageProvider = createStorageProvider();
@@ -184,21 +185,28 @@ const normalizeServicePayload = (services = []) => {
   }
 
   services.forEach((item) => {
+    const rawJobCardServiceId = typeof item === 'object' ? Number(item.jobCardServiceId) : NaN;
+    const jobCardServiceId = Number.isInteger(rawJobCardServiceId) && rawJobCardServiceId > 0 ? rawJobCardServiceId : undefined;
     const rawServiceItemId = typeof item === 'object' ? (item.serviceItemId ?? item.id) : item;
     const parsedServiceItemId = Number(rawServiceItemId);
     const serviceName = typeof item === 'object' ? toTrimmedString(item.name || item.serviceName) : undefined;
-    const price = typeof item === 'object' ? toOptionalNumber(item.price) : undefined;
+    const price = typeof item === 'object'
+      ? toOptionalNonNegativeNumber(item.price ?? item.unitPrice ?? item.amount ?? item.customPrice, 'serviceItem price')
+      : undefined;
     const quantity = Math.max(1, Number(typeof item === 'object' && item.quantity !== undefined ? item.quantity : 1) || 1);
-    const key = Number.isInteger(parsedServiceItemId) && parsedServiceItemId > 0
-      ? `id:${parsedServiceItemId}`
-      : `name:${String(serviceName || '').toLowerCase()}`;
+    const key = jobCardServiceId
+      ? `jc:${jobCardServiceId}`
+      : Number.isInteger(parsedServiceItemId) && parsedServiceItemId > 0
+        ? `id:${parsedServiceItemId}`
+        : `name:${String(serviceName || '').toLowerCase()}`;
 
     if (!key.endsWith(':')) {
       const existing = itemMap.get(key);
       itemMap.set(key, {
+        jobCardServiceId,
         serviceItemId: Number.isInteger(parsedServiceItemId) && parsedServiceItemId > 0 ? parsedServiceItemId : null,
         serviceName,
-        price,
+        price: price !== undefined ? price : existing?.price,
         quantity: (existing ? existing.quantity : 0) + quantity
       });
     }
@@ -249,6 +257,7 @@ const resolveServiceSelections = async (tx, payloadServices) => {
     }
 
     return {
+      jobCardServiceId: selection.jobCardServiceId,
       serviceItemId: serviceItem.id,
       serviceName: serviceItem.name,
       price: selection.price !== undefined ? selection.price : Number(serviceItem.defaultPrice),
@@ -1915,12 +1924,17 @@ const updateJobCard = async (id, payload, user) => {
         JOB_CARD_SERVICE_PENDING_STATUS_CODES
       );
       const selectedIds = new Set(selectedServices.map((service) => service.serviceItemId));
+      const selectedJcIds = new Set(selectedServices.map((service) => service.jobCardServiceId).filter(Boolean));
+      const existingById = new Map(
+        existingJobCard.services.map((service) => [service.id, service])
+      );
       const existingByServiceItemId = new Map(
         existingJobCard.services.map((service) => [service.serviceItemId, service])
       );
 
       for (const selectedService of selectedServices) {
-        const existingService = existingByServiceItemId.get(selectedService.serviceItemId);
+        const existingService = (selectedService.jobCardServiceId && existingById.get(selectedService.jobCardServiceId))
+          || existingByServiceItemId.get(selectedService.serviceItemId);
         if (existingService) {
           await tx.jobCardService.update({
             where: { id: existingService.id },
@@ -1948,7 +1962,7 @@ const updateJobCard = async (id, payload, user) => {
       }
 
       const removableServiceIds = existingJobCard.services
-        .filter((service) => !selectedIds.has(service.serviceItemId) && service.workAssignments.length === 0)
+        .filter((service) => !selectedJcIds.has(service.id) && !selectedIds.has(service.serviceItemId) && service.workAssignments.length === 0)
         .map((service) => service.id);
 
       if (removableServiceIds.length > 0) {
@@ -2144,32 +2158,48 @@ const updateJobCard = async (id, payload, user) => {
     const servicesAfterUpdate = await tx.jobCardService.findMany({
       where: {
         jobCardId,
-        approvalStatus: {
-          statusCode: { not: 'REJECTED' }
-        },
-        serviceStatus: {
-          statusCode: { notIn: ['REJECTED', 'CANCELLED'] }
-        }
+        OR: [
+          { approvalStatusId: null },
+          { approvalStatus: { statusCode: { not: 'REJECTED' } } }
+        ],
+        AND: [
+          {
+            OR: [
+              { serviceStatusId: null },
+              { serviceStatus: { statusCode: { notIn: ['REJECTED', 'CANCELLED'] } } }
+            ]
+          }
+        ]
       },
       select: {
         price: true,
         quantity: true
       }
     });
-    const serviceSubtotal = servicesAfterUpdate.reduce((sum, service) => {
+    const computedSubtotal = servicesAfterUpdate.reduce((sum, service) => {
       return sum + (Number(service.price) * service.quantity);
     }, 0);
-    const taxRate = toOptionalNumber(payload.billing?.taxRate);
-    const discountAmount = toOptionalNumber(payload.billing?.discountAmount) || 0;
+    const shouldUpdateFinancials = selectedServices.length > 0 || payload.billing !== undefined || payload.estimatedCost !== undefined;
 
-    if (discountAmount > 0 && discountAmount >= serviceSubtotal) {
-      throw createHttpError(400, 'Discount amount cannot be equal to or greater than the subtotal');
+    if (shouldUpdateFinancials && currentJobCardStatusCode === 'PAYMENT_DONE') {
+      throw createHttpError(400, 'Cannot modify billing after payment is completed');
     }
 
-    const taxableAmount = Math.max(0, serviceSubtotal - discountAmount);
-    const taxAmount = toOptionalNumber(payload.billing?.taxAmount);
-    const finalAmount = toOptionalNumber(payload.billing?.finalAmount ?? payload.estimatedCost) ?? (taxableAmount + (taxAmount || 0));
-    const shouldUpdateFinancials = selectedServices.length > 0 || payload.billing !== undefined || payload.estimatedCost !== undefined;
+    const rawBilling = payload.billing && typeof payload.billing === 'object' ? payload.billing : {};
+    const resolvedDiscountInput = rawBilling.discountAmount !== undefined
+      ? rawBilling.discountAmount
+      : (rawBilling.discount !== undefined ? rawBilling.discount : (existingJobCard.discountAmount ?? 0));
+    const billingInput = {
+      taxRate: existingJobCard.taxRate ?? 0,
+      ...rawBilling,
+      discountAmount: resolvedDiscountInput,
+      ...(payload.estimatedCost !== undefined && rawBilling.finalAmount === undefined
+        ? { finalAmount: payload.estimatedCost }
+        : {})
+    };
+    const billingSummary = shouldUpdateFinancials
+      ? calculateBillingSummary(billingInput, computedSubtotal, Number(existingJobCard.taxRate || 0))
+      : null;
 
     await tx.jobCard.update({
       where: { id: jobCardId },
@@ -2183,14 +2213,15 @@ const updateJobCard = async (id, payload, user) => {
           : nextStatus && nextStatus.id !== existingJobCard.currentStatusId
             ? { currentStatusId: nextStatus.id }
             : {}),
-        ...(shouldUpdateFinancials
+        ...(billingSummary
           ? {
-            serviceSubtotal,
-            taxRate,
-            taxAmount,
-            discountAmount,
-            finalAmount,
-            totalEstimate: finalAmount
+            serviceSubtotal: billingSummary.serviceSubtotal,
+            taxRate: billingSummary.taxRate,
+            taxAmount: billingSummary.taxAmount,
+            discountAmount: billingSummary.discountAmount,
+            finalAmount: billingSummary.finalAmount,
+            totalEstimate: billingSummary.finalAmount,
+            ...(billingSummary.discountReason !== undefined ? { discountReason: billingSummary.discountReason } : {})
           }
           : {}),
         modifiedById: user && user.userId ? user.userId : null

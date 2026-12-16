@@ -2,6 +2,7 @@ const categoryRepository = require('./service-category.repository');
 const { generateSlug, generateUniqueSlug } = require('../../common/utils/slug.util');
 const prisma = require('../../config/db');
 const { createAuditLog, buildChangeDetails } = require('../../common/utils/audit.util');
+const { parsePositiveInt, parseLimit } = require('../../common/utils/pagination.util');
 
 // Removed VIEW_ACTIVE_ONLY_ROLES per user request
 
@@ -11,15 +12,8 @@ const createHttpError = (statusCode, message) => {
   return error;
 };
 
-const parsePositiveInt = (value, fallback) => {
-  const parsed = Number.parseInt(value, 10);
-
-  if (Number.isNaN(parsed) || parsed <= 0) {
-    return fallback;
-  }
-
-  return parsed;
-};
+const CRM_DEFAULT_LIMIT = 1000;
+const CRM_MAX_LIMIT = 1000;
 
 const parseBooleanFilter = (value) => {
   if (value === 'all') return undefined;
@@ -144,11 +138,17 @@ const updateCategory = async (identifier, { name, slug, description }, actorUser
   });
 };
 
-const listCategories = async (query) => {
+const listCategories = async (query, options = {}) => {
+  const {
+    defaultLimit = 10,
+    maxLimit = null,
+    forceActive = false
+  } = options;
+
   const page = parsePositiveInt(query.page, 1);
-  const limit = parsePositiveInt(query.limit, 10);
+  const limit = parseLimit(query.limit, defaultLimit, maxLimit);
   const search = query.search ? query.search.trim() : undefined;
-  const isActive = parseBooleanFilter(query.isActive);
+  const isActive = forceActive ? true : parseBooleanFilter(query.isActive);
 
   const { categories, total } = await categoryRepository.listCategories({
     page,
@@ -166,6 +166,14 @@ const listCategories = async (query) => {
       totalPages: Math.ceil(total / limit)
     }
   };
+};
+
+const listCrmCategories = (query) => {
+  return listCategories(query, {
+    defaultLimit: CRM_DEFAULT_LIMIT,
+    maxLimit: CRM_MAX_LIMIT,
+    forceActive: true
+  });
 };
 
 const getCategoryDetail = async (identifier, user) => {
@@ -231,6 +239,7 @@ module.exports = {
   createCategory,
   updateCategory,
   listCategories,
+  listCrmCategories,
   getCategoryDetail,
   updateCategoryStatus
 };

@@ -2,6 +2,7 @@ const serviceItemRepository = require('./service-item.repository');
 const { generateSlug, generateUniqueSlug } = require('../../common/utils/slug.util');
 const prisma = require('../../config/db');
 const { createAuditLog, buildChangeDetails } = require('../../common/utils/audit.util');
+const { parsePositiveInt, parseLimit } = require('../../common/utils/pagination.util');
 
 // Removed VIEW_ACTIVE_ONLY_ROLES per user request
 
@@ -11,15 +12,8 @@ const createHttpError = (statusCode, message) => {
   return error;
 };
 
-const parsePositiveInt = (value, fallback) => {
-  const parsed = Number.parseInt(value, 10);
-
-  if (Number.isNaN(parsed) || parsed <= 0) {
-    return fallback;
-  }
-
-  return parsed;
-};
+const CRM_DEFAULT_LIMIT = 1000;
+const CRM_MAX_LIMIT = 1000;
 
 const parseBooleanFilter = (value) => {
   if (value === 'all') return undefined;
@@ -212,19 +206,27 @@ const updateServiceItem = async (identifier, payload, actorUserId) => {
   });
 };
 
-const listServiceItems = async (query, user) => {
+const listServiceItems = async (query, user, options = {}) => {
+  const {
+    defaultLimit = 10,
+    maxLimit = null,
+    forceActive = false,
+    onlyActiveCategory = false
+  } = options;
+
   const page = parsePositiveInt(query.page, 1);
-  const limit = parsePositiveInt(query.limit, 10);
+  const limit = parseLimit(query.limit, defaultLimit, maxLimit);
   const search = query.search ? query.search.trim() : undefined;
   const categoryId = parseOptionalPositiveInt(query.categoryId);
-  const isActive = parseBooleanFilter(query.isActive);
+  const isActive = forceActive ? true : parseBooleanFilter(query.isActive);
 
   const { serviceItems, total } = await serviceItemRepository.listServiceItems({
     page,
     limit,
     search,
     categoryId,
-    isActive
+    isActive,
+    onlyActiveCategory
   });
 
   return {
@@ -236,6 +238,15 @@ const listServiceItems = async (query, user) => {
       totalPages: Math.ceil(total / limit)
     }
   };
+};
+
+const listCrmServiceItems = (query, user) => {
+  return listServiceItems(query, user, {
+    defaultLimit: CRM_DEFAULT_LIMIT,
+    maxLimit: CRM_MAX_LIMIT,
+    forceActive: true,
+    onlyActiveCategory: true
+  });
 };
 
 const getServiceItemDetail = async (identifier, user) => {
@@ -274,6 +285,7 @@ module.exports = {
   createServiceItem,
   updateServiceItem,
   listServiceItems,
+  listCrmServiceItems,
   getServiceItemDetail,
   updateServiceItemStatus
 };

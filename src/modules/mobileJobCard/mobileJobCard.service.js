@@ -11,6 +11,7 @@ const { STATUS_MODULE_CODES, resolveStatusFromCodes, resolveStatusIdFromCodes, s
 const { completeStage } = require('../processStageTracking/processStageTracking.service');
 const { startNextAssignmentPendingStage, syncAssignmentPendingStages } = require('../processStageTracking/departmentAssignmentStage.service');
 const { getServiceDepartment, normalizeDepartment } = require('../../common/utils/department.util');
+const { calculateBillingSummary, toOptionalNonNegativeNumber } = require('../../common/utils/billing.util');
 const jobCardService = require('../jobCards/jobCard.service');
 const { updateAssignedAdvisorOnJobCard, notifyJobCardCreated } = require('../advisorAssignment/advisorAssignment.service');
 
@@ -316,27 +317,30 @@ const buildCustomerUpdateData = (customerInfo = {}, actorUserId) => {
 };
 
 const buildBillingSummary = (billing = {}, serviceSubtotal, defaultTaxRate = 0) => {
-  const discountAmount = Math.max(0, toOptionalNumber(billing.discountAmount ?? billing.discount) || 0);
+  return calculateBillingSummary(billing, serviceSubtotal, defaultTaxRate);
+};
 
-  if (discountAmount > 0 && discountAmount >= serviceSubtotal) {
-    throw createHttpError(400, 'Discount amount cannot be equal to or greater than the subtotal');
-  }
+const extractBillingInput = (payload = {}) => {
+  const baseBilling = isPlainObject(payload.billing) ? { ...payload.billing } : {};
+  const billingKeys = [
+    'serviceSubtotal',
+    'serviceCharges',
+    'subtotal',
+    'taxRate',
+    'taxAmount',
+    'discountAmount',
+    'discount',
+    'finalAmount',
+    'discountReason'
+  ];
 
-  const providedTaxRate = toOptionalNumber(billing.taxRate);
-  const taxRate = Math.max(0, providedTaxRate !== undefined ? providedTaxRate : defaultTaxRate);
-  const taxableAmount = Math.max(0, serviceSubtotal - discountAmount);
-  const taxAmount = Math.max(0, toOptionalNumber(billing.taxAmount) ?? ((taxableAmount * taxRate) / 100));
-  const finalAmount = Math.max(0, toOptionalNumber(billing.finalAmount) ?? (taxableAmount + taxAmount));
-  const discountReason = toTrimmedString(billing.discountReason);
+  billingKeys.forEach((key) => {
+    if (baseBilling[key] === undefined && payload[key] !== undefined) {
+      baseBilling[key] = payload[key];
+    }
+  });
 
-  return {
-    serviceSubtotal,
-    taxRate,
-    taxAmount,
-    discountAmount,
-    finalAmount,
-    discountReason
-  };
+  return baseBilling;
 };
 
 const getBillingField = (payload = {}, fieldName) => {
@@ -1679,6 +1683,9 @@ const normalizeServiceItems = (serviceItems) => {
     const serviceName = getServiceItemName(item);
     const serviceSlug = getServiceItemSlug(item);
     const quantity = Math.max(1, Number(isPlainObject(item) && item.quantity !== undefined ? item.quantity : 1) || 1);
+    const price = isPlainObject(item)
+      ? toOptionalNonNegativeNumber(item.price ?? item.unitPrice ?? item.amount ?? item.customPrice, 'serviceItem price')
+      : undefined;
     const shouldUseNaturalKey = serviceItemId && conflictingIds.has(serviceItemId) && (serviceSlug || serviceName);
     const key = shouldUseNaturalKey
       ? `${serviceSlug ? 'slug' : 'name'}:${String(serviceSlug || serviceName).toLowerCase()}`
@@ -1689,7 +1696,8 @@ const normalizeServiceItems = (serviceItems) => {
       serviceItemId: shouldUseNaturalKey ? null : serviceItemId,
       serviceName,
       serviceSlug,
-      quantity: (existing ? existing.quantity : 0) + quantity
+      quantity: (existing ? existing.quantity : 0) + quantity,
+      price: price !== undefined ? price : (existing ? existing.price : undefined)
     });
   });
 
@@ -1860,11 +1868,16 @@ const createFromGateEntry = async (payload, user, files = []) => {
       return null;
     }
 
+    const catalogPrice = Number(serviceItem.defaultPrice);
+    const customPrice = item.price !== undefined && item.price !== null && Number(item.price) >= 0
+      ? Number(item.price)
+      : undefined;
+
     return {
       ...item,
       serviceItemId: serviceItem.id,
       serviceName: serviceItem.name,
-      price: Number(serviceItem.defaultPrice),
+      price: customPrice !== undefined ? customPrice : catalogPrice,
       category: serviceItem.category
     };
   });
@@ -1873,11 +1886,11 @@ const createFromGateEntry = async (payload, user, files = []) => {
     throw createHttpError(400, 'One or more service items are invalid or inactive');
   }
 
-  const serviceSubtotal = resolvedServiceItems.reduce((sum, item) => {
+  const computedSubtotal = resolvedServiceItems.reduce((sum, item) => {
     return sum + (item.price * item.quantity);
   }, 0);
   const serviceCenterTax = Number(gateEntry.location?.serviceCenter?.tax) || 0;
-  const billingSummary = buildBillingSummary(payload.billing, serviceSubtotal, serviceCenterTax);
+  const billingSummary = buildBillingSummary(extractBillingInput(payload), computedSubtotal, serviceCenterTax);
   const customerApprovalDecision = normalizeCustomerApproval(payload);
   const uploadedPhotos = await uploadVehiclePhotos(files, user.userId, payload.photoCategories);
   const auditModuleId = await resolveJobCardAuditModuleId(user.userId);

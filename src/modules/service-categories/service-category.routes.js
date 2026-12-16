@@ -24,7 +24,7 @@ router.patch('/status/:id', canUpdateCategories, validateIdParam, validateStatus
 
 const crmRouter = require('express').Router();
 crmRouter.use(authenticate);
-crmRouter.get('/list', canReadCategories, categoryController.listCategories);
+crmRouter.get('/list', categoryController.listCrmCategories);
 
 module.exports = {
   serviceCategoryRoutes: router,
