@@ -3,17 +3,14 @@ const prisma = require('../../config/db');
 const mechanicSelect = {
   id: true,
   locationId: true,
-  employeeCode: true,
   fullName: true,
   mobileNo: true,
   category: true,
-  specialization: true,
   maxVehicleLimit: true,
   statsYear: true,
   openingMonthlyCount: true,
   openingYearlyCount: true,
   totalCompletedCount: true,
-  notes: true,
   isActive: true,
   createdAt: true,
   updatedAt: true,
@@ -61,11 +58,31 @@ const findMechanicById = async (id, db = prisma) => {
   });
 };
 
-const findMechanicByEmployeeCode = async (employeeCode, db = prisma) => {
-  return db.mechanic.findUnique({
-    where: { employeeCode: String(employeeCode).trim() },
+const findMechanicByMobileAndLocation = async (mobileNo, locationId = null, db = prisma) => {
+  const cleaned = String(mobileNo || '').trim();
+  if (!cleaned) return null;
+  const matches = await db.mechanic.findMany({
+    where: {
+      mobileNo: cleaned,
+      ...(locationId ? { locationId: Number(locationId) } : { locationId: null })
+    },
+    select: mechanicSelect,
+    take: 2
+  });
+  return matches.length === 1 ? matches[0] : null;
+};
+
+const findMechanicByNameAndLocation = async (fullName, locationId = null, db = prisma) => {
+  const cleaned = String(fullName || '').trim();
+  if (!cleaned) return null;
+  const candidates = await db.mechanic.findMany({
+    where: {
+      fullName: cleaned,
+      ...(locationId ? { locationId: Number(locationId) } : { locationId: null })
+    },
     select: mechanicSelect
   });
+  return candidates.find((c) => c.fullName.trim().toLowerCase() === cleaned.toLowerCase()) || null;
 };
 
 const createMechanic = async (data, db = prisma) => {
@@ -104,7 +121,8 @@ module.exports = {
   listMechanics,
   findAllMechanics,
   findMechanicById,
-  findMechanicByEmployeeCode,
+  findMechanicByMobileAndLocation,
+  findMechanicByNameAndLocation,
   createMechanic,
   updateMechanic,
   deleteMechanic,

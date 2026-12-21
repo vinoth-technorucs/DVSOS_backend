@@ -748,8 +748,7 @@ const jobCardListSelect = {
       mechanic: {
         select: {
           id: true,
-          fullName: true,
-          employeeCode: true
+          fullName: true
         }
       },
       assignedUser: {
@@ -987,8 +986,7 @@ const jobCardDetailSelect = {
       mechanic: {
         select: {
           id: true,
-          fullName: true,
-          employeeCode: true
+          fullName: true
         }
       },
       assignedUser: {
@@ -1105,7 +1103,7 @@ const toAssignmentSummary = (assignment) => ({
     ? {
       id: assignment.mechanic.id,
       fullName: assignment.mechanic.fullName,
-      employeeCode: assignment.mechanic.employeeCode
+      employeeCode: null
     }
     : (assignment.assignedUser
       ? {

@@ -714,17 +714,14 @@ model JobCardService {
 model Mechanic {
   id                  Int              @id @default(autoincrement())
   locationId          Int?             @map("location_id")
-  employeeCode        String           @unique @map("employee_code") @db.NVarChar(50)
   fullName            String           @map("full_name") @db.NVarChar(150)
   mobileNo            String?          @map("mobile_no") @db.NVarChar(20)
   category            String           @default("mechanical") @db.NVarChar(50)
-  specialization      String?          @db.NVarChar(150)
   maxVehicleLimit     Int              @default(3) @map("max_vehicle_limit")
   statsYear           Int?             @map("stats_year")
   openingMonthlyCount Int              @default(0) @map("opening_monthly_count")
   openingYearlyCount  Int              @default(0) @map("opening_yearly_count")
   totalCompletedCount Int              @default(0) @map("total_completed_count")
-  notes               String?          @db.NVarChar(500)
   isActive            Boolean          @default(true) @map("is_active")
   createdById         Int?             @map("created_by")
   modifiedById        Int?             @map("modified_by")
@@ -734,6 +731,7 @@ model Mechanic {
   workAssignments     WorkAssignment[]
 
   @@index([locationId, category, isActive])
+  @@index([fullName])
   @@map("mechanics")
 }
 

@@ -865,7 +865,7 @@ const toAssignmentSummary = (assignment, bayMap = new Map()) => {
       ? {
         id: assignment.mechanic.id,
         fullName: assignment.mechanic.fullName,
-        employeeCode: assignment.mechanic.employeeCode,
+        employeeCode: null,
         mobileNo: assignment.mechanic.mobileNo
       }
       : (assignment.assignedUser
@@ -1340,7 +1340,6 @@ const listJobCards = async (query, user) => {
               select: {
                 id: true,
                 fullName: true,
-                employeeCode: true,
                 mobileNo: true
               }
             },
@@ -1533,7 +1532,7 @@ const JOB_CARD_INCLUDE = {
   workAssignments: {
     include: {
       mechanic: {
-        select: { id: true, fullName: true, employeeCode: true, mobileNo: true }
+        select: { id: true, fullName: true, mobileNo: true }
       },
       assignedUser: {
         select: { id: true, fullName: true, employeeCode: true, mobileNo: true }
@@ -2358,7 +2357,7 @@ const updateJobCard = async (id, payload, user) => {
         workAssignments: {
           include: {
             mechanic: {
-              select: { id: true, fullName: true, employeeCode: true, mobileNo: true }
+              select: { id: true, fullName: true, mobileNo: true }
             },
             assignedUser: {
               select: { id: true, fullName: true, employeeCode: true, mobileNo: true }

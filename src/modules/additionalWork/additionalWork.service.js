@@ -448,7 +448,7 @@ const getJobCardForAdditionalWork = async (tx, jobCardIdentifier, user) => {
       orderBy: { id: 'desc' },
       include: {
         mechanic: {
-          select: { id: true, fullName: true, employeeCode: true, mobileNo: true }
+          select: { id: true, fullName: true, mobileNo: true }
         },
         assignedUser: {
           select: { id: true, fullName: true, employeeCode: true, mobileNo: true }

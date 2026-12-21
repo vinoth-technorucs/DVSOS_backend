@@ -72,9 +72,7 @@ const buildWhere = (query = {}) => {
   if (search) {
     where.OR = [
       { fullName: { contains: search } },
-      { employeeCode: { contains: search } },
-      { mobileNo: { contains: search } },
-      { specialization: { contains: search } }
+      { mobileNo: { contains: search } }
     ];
   }
 
@@ -97,13 +95,10 @@ const enrichMechanics = async (mechanics, { targetYear = new Date().getFullYear(
       id: mechanic.id,
       locationId: mechanic.locationId,
       location: mechanic.location,
-      employeeCode: mechanic.employeeCode,
       fullName: mechanic.fullName,
       mobileNo: mechanic.mobileNo,
       mobile: mechanic.mobileNo,
       category: mechanic.category,
-      specialization: mechanic.specialization,
-      notes: mechanic.notes,
       isActive: mechanic.isActive,
       assignmentCount: mechanic._count?.workAssignments || 0,
       createdAt: mechanic.createdAt,
@@ -150,7 +145,6 @@ const listMechanicDropdown = async (query = {}, actor = null) => {
         {
           OR: [
             { fullName: { contains: search } },
-            { employeeCode: { contains: search } },
             { mobileNo: { contains: search } }
           ]
         }
@@ -177,18 +171,15 @@ const getMechanicDetail = async (id, query = {}) => {
 const buildMechanicPayload = (body = {}, actorUserId = null, isUpdate = false) => {
   const currentYear = new Date().getFullYear();
   const payload = {
-    employeeCode: String(body.employeeCode || '').trim(),
     fullName: String(body.fullName || '').trim(),
     mobileNo: body.mobileNo ? String(body.mobileNo).trim() : (body.mobile ? String(body.mobile).trim() : null),
     category: normalizeCategory(body.category),
-    specialization: body.specialization ? String(body.specialization).trim() : null,
     locationId: body.locationId ? parsePositiveInt(body.locationId, null) : null,
     maxVehicleLimit: parsePositiveInt(body.maxVehicleLimit, MAX_MECHANIC_ACTIVE_VEHICLES),
     statsYear: parsePositiveInt(body.statsYear, currentYear),
     openingMonthlyCount: parseNonNegativeInt(body.openingMonthlyCount, 0),
     openingYearlyCount: parseNonNegativeInt(body.openingYearlyCount, 0),
     totalCompletedCount: parseNonNegativeInt(body.totalCompletedCount, 0),
-    notes: body.notes ? String(body.notes).trim() : null,
     isActive: parseBoolean(body.isActive, true)
   };
 
@@ -203,12 +194,6 @@ const buildMechanicPayload = (body = {}, actorUserId = null, isUpdate = false) =
 };
 
 const createMechanic = async (body, actor) => {
-  const employeeCode = String(body.employeeCode || '').trim();
-  const existing = await repository.findMechanicByEmployeeCode(employeeCode);
-  if (existing) {
-    throw createHttpError(409, `Mechanic with employee code "${employeeCode}" already exists`);
-  }
-
   const data = buildMechanicPayload(body, actor?.userId || null, false);
   const created = await repository.createMechanic(data);
   emitMechanicsUpdated(created.locationId);
@@ -220,14 +205,6 @@ const updateMechanic = async (id, body, actor) => {
   const current = await repository.findMechanicById(id);
   if (!current) {
     throw createHttpError(404, 'Mechanic not found');
-  }
-
-  const employeeCode = String(body.employeeCode || '').trim();
-  if (employeeCode !== current.employeeCode) {
-    const duplicate = await repository.findMechanicByEmployeeCode(employeeCode);
-    if (duplicate && duplicate.id !== current.id) {
-      throw createHttpError(409, `Mechanic with employee code "${employeeCode}" already exists`);
-    }
   }
 
   const data = buildMechanicPayload(body, actor?.userId || null, true);
@@ -258,8 +235,7 @@ const deleteSingleMechanic = async (id, actor) => {
     throw createHttpError(404, 'Mechanic not found');
   }
 
-  const hasHistory = (mechanic._count?.workAssignments || 0) > 0;
-  if (hasHistory) {
+  if ((mechanic._count?.workAssignments || 0) > 0) {
     await repository.updateMechanic(id, {
       isActive: false,
       modifiedById: actor?.userId || null
@@ -315,19 +291,16 @@ const normalizeHeaderKey = (value) => String(value || '').trim().toLowerCase().r
 
 const HEADER_ALIASES = {
   id: ['id', 'mechanicid'],
-  employeeCode: ['employeecode', 'empcode', 'code', 'mechaniccode'],
   fullName: ['mechanicname', 'fullname', 'name'],
   mobileNo: ['mobile', 'mobileno', 'phone', 'contactnumber', 'contact'],
   category: ['category', 'department', 'dept'],
-  specialization: ['specialization', 'skill', 'expertise'],
   location: ['location', 'locationcode', 'locationname', 'branch'],
   maxVehicleLimit: ['maxvehicles', 'maxvehiclelimit', 'capacity', 'maxlimit'],
   statsYear: ['statsyear', 'year', 'annualyear'],
-  openingMonthlyCount: ['openingmonthlycount', 'monthlycount', 'monthcount', 'monthvehicles'],
-  openingYearlyCount: ['openingyearlycount', 'yearlycount', 'yearcount', 'yearvehicles'],
+  openingMonthlyCount: ['openingmonthcount', 'openingmonthlycount', 'monthlycount', 'monthcount', 'monthvehicles'],
+  openingYearlyCount: ['openingyearcount', 'openingyearlycount', 'yearlycount', 'yearcount', 'yearvehicles'],
   totalCompletedCount: ['totalcompletedcount', 'totalvehicles', 'totalcount', 'completedcount'],
-  isActive: ['status', 'isactive', 'active'],
-  notes: ['notes', 'remarks', 'note']
+  isActive: ['status', 'isactive', 'active']
 };
 
 const resolveColumnMap = (headerRow) => {
@@ -374,8 +347,8 @@ const parseSpreadsheetRows = async (fileBuffer) => {
   }
 
   const colMap = resolveColumnMap(worksheet.getRow(1));
-  if (!colMap.employeeCode || !colMap.fullName) {
-    throw createHttpError(400, 'Excel header must include "Employee Code" and "Mechanic Name" columns.');
+  if (!colMap.fullName) {
+    throw createHttpError(400, 'Excel header must include a "Mechanic Name" column.');
   }
 
   const rows = [];
@@ -417,10 +390,9 @@ const importMechanicsFromExcel = async (fileBuffer, actor) => {
 
   for (const row of rows) {
     try {
-      const employeeCode = String(row.employeeCode || '').trim();
       const fullName = String(row.fullName || '').trim();
-      if (!employeeCode || !fullName) {
-        throw new Error('Employee Code and Mechanic Name are required.');
+      if (!fullName) {
+        throw new Error('Mechanic Name is required.');
       }
 
       let locationId = actor?.locationId ? Number(actor.locationId) : null;
@@ -432,19 +404,17 @@ const importMechanicsFromExcel = async (fileBuffer, actor) => {
         locationId = matchedLocId;
       }
 
+      const mobileNo = row.mobileNo ? String(row.mobileNo).trim() : null;
       const data = {
-        employeeCode,
         fullName,
-        mobileNo: row.mobileNo || null,
+        mobileNo,
         category: row.category ? normalizeCategory(row.category) : 'mechanical',
-        specialization: row.specialization || null,
         locationId,
         maxVehicleLimit: parsePositiveInt(row.maxVehicleLimit, MAX_MECHANIC_ACTIVE_VEHICLES),
         statsYear: parsePositiveInt(row.statsYear, currentYear),
         openingMonthlyCount: parseNonNegativeInt(row.openingMonthlyCount, 0),
         openingYearlyCount: parseNonNegativeInt(row.openingYearlyCount, 0),
         totalCompletedCount: parseNonNegativeInt(row.totalCompletedCount, 0),
-        notes: row.notes || null,
         isActive: parseBoolean(row.isActive, true),
         modifiedById: actor?.userId || null
       };
@@ -454,8 +424,11 @@ const importMechanicsFromExcel = async (fileBuffer, actor) => {
       if (parsedId) {
         existing = await repository.findMechanicById(parsedId);
       }
+      if (!existing && mobileNo) {
+        existing = await repository.findMechanicByMobileAndLocation(mobileNo, locationId);
+      }
       if (!existing) {
-        existing = await repository.findMechanicByEmployeeCode(employeeCode);
+        existing = await repository.findMechanicByNameAndLocation(fullName, locationId);
       }
 
       if (existing) {
@@ -489,19 +462,16 @@ const importMechanicsFromExcel = async (fileBuffer, actor) => {
 
 const TEMPLATE_COLUMNS = [
   { header: 'ID', key: 'id', width: 8 },
-  { header: 'Employee Code', key: 'employeeCode', width: 16 },
   { header: 'Mechanic Name', key: 'fullName', width: 24 },
   { header: 'Mobile', key: 'mobileNo', width: 16 },
   { header: 'Category', key: 'category', width: 15 },
-  { header: 'Specialization', key: 'specialization', width: 20 },
-  { header: 'Location Code', key: 'locationCode', width: 18 },
+  { header: 'Location', key: 'location', width: 20 },
   { header: 'Max Vehicles', key: 'maxVehicleLimit', width: 14 },
   { header: 'Stats Year', key: 'statsYear', width: 12 },
-  { header: 'Opening Monthly Count', key: 'openingMonthlyCount', width: 22 },
-  { header: 'Opening Yearly Count', key: 'openingYearlyCount', width: 20 },
+  { header: 'Opening Month Count', key: 'openingMonthlyCount', width: 20 },
+  { header: 'Opening Year Count', key: 'openingYearlyCount', width: 20 },
   { header: 'Total Completed Count', key: 'totalCompletedCount', width: 22 },
-  { header: 'Status', key: 'status', width: 12 },
-  { header: 'Notes', key: 'notes', width: 28 }
+  { header: 'Status', key: 'status', width: 12 }
 ];
 
 const buildTemplateWorkbook = async () => {
@@ -512,34 +482,31 @@ const buildTemplateWorkbook = async () => {
   sheet.getRow(1).font = { bold: true };
   sheet.addRow({
     id: '',
-    employeeCode: 'MECH-001',
     fullName: 'Ramesh Kumar',
     mobileNo: '9876543210',
     category: 'mechanical',
-    specialization: 'Engine & Brake',
-    locationCode: '',
+    location: '',
     maxVehicleLimit: 3,
     statsYear: new Date().getFullYear(),
     openingMonthlyCount: 0,
     openingYearlyCount: 0,
     totalCompletedCount: 0,
-    status: 'Active',
-    notes: 'Sample row (replace before uploading)'
+    status: 'Active'
   });
 
   const infoSheet = workbook.addWorksheet('Instructions');
   infoSheet.columns = [{ header: 'Field', width: 24 }, { header: 'Instructions', width: 65 }];
   infoSheet.getRow(1).font = { bold: true };
-  infoSheet.addRow(['ID', 'Leave blank for new mechanics. Provide existing ID to update a specific row.']);
-  infoSheet.addRow(['Employee Code', 'Required and unique. Re-uploading an existing Employee Code updates that mechanic.']);
-  infoSheet.addRow(['Mechanic Name', 'Required full name shown in assignment dropdowns.']);
-  infoSheet.addRow(['Category', 'Use "mechanical" or "body-shop". Defaults to "mechanical".']);
-  infoSheet.addRow(['Location Code', 'Optional. Enter exact location code or name from Service Center & Location.']);
-  infoSheet.addRow(['Max Vehicles', 'Maximum concurrent active vehicles allowed (defaults to 3).']);
-  infoSheet.addRow(['Stats Year', 'Year that Opening Monthly/Yearly counts apply to (defaults to current year).']);
-  infoSheet.addRow(['Opening Monthly/Yearly Count', 'Historical counts imported from prior records; live assignments are added automatically.']);
-  infoSheet.addRow(['Total Completed Count', 'Career opening completed vehicle count before system tracking.']);
-  infoSheet.addRow(['Status', 'Use "Active" or "Inactive".']);
+  infoSheet.addRow(['ID', 'Optional. Provide existing ID to update a specific mechanic directly.']);
+  infoSheet.addRow(['Mechanic Name', 'Required. Only mandatory field. Used as fallback match key with Location.']);
+  infoSheet.addRow(['Mobile', 'Optional. If unique within Location, used to match existing rows when ID is blank.']);
+  infoSheet.addRow(['Category', 'Optional. "mechanical" or "body-shop". Defaults to "mechanical".']);
+  infoSheet.addRow(['Location', 'Optional. Exact location code or name from Service Center & Location.']);
+  infoSheet.addRow(['Max Vehicles', 'Optional. Active vehicle limit per mechanic (defaults to 3).']);
+  infoSheet.addRow(['Stats Year', 'Optional. Year for opening counts (defaults to current year).']);
+  infoSheet.addRow(['Opening Month/Year Count', 'Optional historical counts; live assignments are added automatically.']);
+  infoSheet.addRow(['Total Completed Count', 'Optional career opening completed count before system tracking.']);
+  infoSheet.addRow(['Status', 'Optional. "Active" or "Inactive" (defaults to "Active").']);
 
   return workbook;
 };
@@ -566,19 +533,16 @@ const buildExportWorkbook = async (query = {}) => {
   enriched.forEach((m) => {
     sheet.addRow({
       id: m.id,
-      employeeCode: m.employeeCode,
       fullName: m.fullName,
       mobileNo: m.mobileNo || '',
       category: m.category,
-      specialization: m.specialization || '',
-      locationCode: m.location?.locationCode || m.location?.locationName || '',
+      location: m.location?.locationCode || m.location?.locationName || '',
       maxVehicleLimit: m.maxVehicleLimit,
       statsYear: m.statsYear,
       openingMonthlyCount: m.openingMonthlyCount,
       openingYearlyCount: m.openingYearlyCount,
       totalCompletedCount: m.totalCompletedCount - m.liveCompletedCount,
       status: m.isActive ? 'Active' : 'Inactive',
-      notes: m.notes || '',
       activeJobCount: m.activeJobCount,
       liveMonthlyCount: m.liveMonthlyCount,
       monthlyVehicleCount: m.monthlyVehicleCount,

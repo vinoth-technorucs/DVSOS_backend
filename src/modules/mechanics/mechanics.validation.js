@@ -23,13 +23,9 @@ const validateIdParam = (req, res, next) => {
 
 const validateMechanicPayload = (req, res, next) => {
   const body = req.body || {};
-  const employeeCode = String(body.employeeCode || '').trim();
   const fullName = String(body.fullName || '').trim();
   const category = body.category ? String(body.category).trim().toLowerCase().replace(/[_\s]+/g, '-') : 'mechanical';
 
-  if (!employeeCode) {
-    return respondValidationError(res, 'Employee code is required');
-  }
   if (!fullName) {
     return respondValidationError(res, 'Mechanic name is required');
   }
