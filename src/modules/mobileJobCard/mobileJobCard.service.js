@@ -14,6 +14,7 @@ const { getServiceDepartment, normalizeDepartment } = require('../../common/util
 const { calculateBillingSummary, toOptionalNonNegativeNumber } = require('../../common/utils/billing.util');
 const jobCardService = require('../jobCards/jobCard.service');
 const { updateAssignedAdvisorOnJobCard, notifyJobCardCreated } = require('../advisorAssignment/advisorAssignment.service');
+const { getSocket } = require('../../config/socket');
 
 const JOB_CARD_CREATED_STATUS_CODES = ['JOB_CARD_CREATED', 'CREATED'];
 const JOB_CARD_APPROVED_STATUS_CODES = ['APPROVED'];
@@ -2356,6 +2357,20 @@ const createFromGateEntry = async (payload, user, files = []) => {
     console.warn('Failed to send job card notification:', err?.message);
   }
 
+  const io = getSocket();
+  if (io) {
+    io.to(`location:${gateEntry.locationId}`).emit('gate-entry-updated', {
+      gateEntryId: gateEntry.id,
+      locationId: gateEntry.locationId,
+      action: 'JOB_CARD_CREATED'
+    });
+    io.emit('jobCardQueueUpdate', { locationId: gateEntry.locationId });
+    io.emit('jobCardStatusChanged', {
+      jobCardId: result.jobCard.id,
+      newStatus: result.jobCard.status?.code || 'JOB_CARD_CREATED'
+    });
+  }
+
   return result;
 };
 
@@ -2409,7 +2424,15 @@ const updateFromMobile = async (id, payload, user, files = []) => {
     }
   }
 
-  return await jobCardService.updateJobCard(id, payload, user);
+  const updated = await jobCardService.updateJobCard(id, payload, user);
+
+  const io = getSocket();
+  if (io) {
+    io.emit('jobCardQueueUpdate', { locationId: updated?.locationId || user?.locationId || null });
+    io.emit('jobCardStatusChanged', { jobCardId: Number(id) });
+  }
+
+  return updated;
 };
 
 const lookupVehicleByNumber = async (vehicleNumber, user) => {
@@ -2472,8 +2495,9 @@ const lookupVehicleByNumber = async (vehicleNumber, user) => {
 const updateJobCardServices = async (jobCardId, servicesPayload, user) => {
   const parsedJobCardId = Number(jobCardId);
   if (!parsedJobCardId) throw createHttpError(400, 'Invalid job card ID');
+  let targetLocationId = user?.locationId || null;
 
-  return await prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const jobCard = await tx.jobCard.findUnique({
       where: { id: parsedJobCardId },
       include: {
@@ -2737,9 +2761,17 @@ const updateJobCardServices = async (jobCardId, servicesPayload, user) => {
       await syncAssignmentPendingStages(tx, { jobCard: updatedJobCard, actorUserId: user?.userId || null });
     }
 
-    // Return the updated job card
+    targetLocationId = updatedJobCard?.locationId || targetLocationId;
     return { success: true, message: 'Services updated successfully' };
   }, { maxWait: 20000, timeout: 50000 });
+
+  const io = getSocket();
+  if (io) {
+    io.emit('jobCardQueueUpdate', { locationId: targetLocationId });
+    io.emit('jobCardStatusChanged', { jobCardId: parsedJobCardId });
+  }
+
+  return result;
 };
 
 // ─── Resume a POSTPONED service (matches web API resumeJobCardService) ────────
@@ -2748,8 +2780,9 @@ const updateJobCardServices = async (jobCardId, servicesPayload, user) => {
 const resumeJobCardService = async (jobCardId, serviceId, bayId, mechanicId, user) => {
   const parsedJobCardId = Number(jobCardId);
   const parsedServiceId = Number(serviceId);
+  let targetLocationId = user?.locationId || null;
 
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const service = await tx.jobCardService.findUnique({
       where: { id: parsedServiceId, jobCardId: parsedJobCardId },
       include: {
@@ -2870,8 +2903,17 @@ const resumeJobCardService = async (jobCardId, serviceId, bayId, mechanicId, use
       await syncAssignmentPendingStages(tx, { jobCard: fullJobCard, actorUserId: user?.userId || null });
     }
 
+    targetLocationId = fullJobCard?.locationId || targetLocationId;
     return { success: true, message: 'Service resumed successfully', assignmentId: newAssignment.id };
   }, { maxWait: 20000, timeout: 50000 });
+
+  const io = getSocket();
+  if (io) {
+    io.emit('jobCardQueueUpdate', { locationId: targetLocationId });
+    io.emit('jobCardStatusChanged', { jobCardId: parsedJobCardId });
+  }
+
+  return result;
 };
 
 module.exports = {

@@ -24,6 +24,7 @@ const initializeSocket = (httpServer) => {
     socket.on('join_location_room', (locationId) => {
       if (locationId) {
         socket.join(`location:${locationId}`);
+        socket.join(`location_${locationId}`);
         console.info(`[Socket] Joined room location:${locationId} (socket: ${socket.id})`);
       }
     });

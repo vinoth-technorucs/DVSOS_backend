@@ -12,6 +12,7 @@ const {
 } = require('../../common/utils/status.util');
 const { startStage } = require('../processStageTracking/processStageTracking.service');
 const { assignNextAdvisor, notifyGateEntryCreated } = require('../advisorAssignment/advisorAssignment.service');
+const { getSocket } = require('../../config/socket');
 
 const ENTRY_STATUS_CODES = ['ACTIVE', 'OPEN', 'ENTERED', 'ENTRY_CREATED'];
 const EXIT_STATUS_CODES = ['EXITED', 'CLOSED'];
@@ -652,6 +653,13 @@ const createGateEntry = async (payload, user) => {
     console.warn('Failed to send gate entry notification:', err?.message);
   }
 
+  const io = getSocket();
+  if (io) {
+    const payload = { gateEntryId: result.gateEntryId, locationId: Number(locationId), action: 'CREATED' };
+    io.to(`location:${Number(locationId)}`).emit('gate-entry-updated', payload);
+    io.emit('jobCardQueueUpdate', { locationId: Number(locationId) });
+  }
+
   return result;
 };
 
@@ -683,7 +691,7 @@ const submitExit = async (id, payload, user) => {
 
   const auditModuleId = await resolveGateEntryAuditModuleId(user.userId);
 
-  return prisma.$transaction(async (tx) => {
+  const exitResult = await prisma.$transaction(async (tx) => {
     const exitStatusId = await resolveStatusIdFromCodes(tx, STATUS_MODULE_CODES.GATE_ENTRY, EXIT_STATUS_CODES);
     const linkedJobCards = await tx.jobCard.findMany({
       where: {
@@ -842,6 +850,21 @@ const submitExit = async (id, payload, user) => {
       nextAction: 'EXIT_SUBMITTED'
     };
   }, { maxWait: 20000, timeout: 50000 });
+
+  const io = getSocket();
+  if (io) {
+    io.to(`location:${currentEntry.locationId}`).emit('gate-entry-updated', {
+      gateEntryId: exitResult.gateEntry.id,
+      locationId: currentEntry.locationId,
+      action: 'EXITED'
+    });
+    io.emit('jobCardQueueUpdate', { locationId: currentEntry.locationId });
+    exitResult.jobCards.forEach((jobCard) => {
+      io.emit('jobCardStatusChanged', { jobCardId: jobCard.id, newStatus: 'DELIVERED' });
+    });
+  }
+
+  return exitResult;
 };
 
 const getHistoryDateRange = (query) => {

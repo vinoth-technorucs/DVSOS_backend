@@ -92,6 +92,27 @@ const resolveRecipients = async (stage, limit) => {
   return eligibleUsers.map(u => u.id);
 };
 
+const MANAGING_DIRECTOR_ROLE_SLUGS = ['managing-director', 'managing_director', 'md'];
+
+const filterNonMdRecipients = async (db, userIds) => {
+  if (!userIds || userIds.length === 0) {
+    return [];
+  }
+
+  const eligibleUsers = await db.user.findMany({
+    where: {
+      id: { in: userIds },
+      isActive: true,
+      role: {
+        slug: { notIn: MANAGING_DIRECTOR_ROLE_SLUGS }
+      }
+    },
+    select: { id: true }
+  });
+
+  return eligibleUsers.map(u => u.id);
+};
+
 const shouldNotifyStage = (stage, limit, now) => {
   if (!limit || !limit.allowedMinutes || limit.allowedMinutes <= 0 || !stage.startedAt) {
     return false;
@@ -315,9 +336,9 @@ async function runProcessStageDelayMonitorWorkflow() {
             });
           }
         } else {
-          // Repeat alert: No DB insert! Emit Socket event for online popups
           if (io && recipients.length > 0) {
-            recipients.forEach((userId) => {
+            const popupRecipients = await filterNonMdRecipients(tx, recipients);
+            popupRecipients.forEach((userId) => {
               io.to(`user:${userId}`).emit('notification-repeat-popup', {
                 title: notification.title,
                 message: notification.message,
@@ -333,7 +354,7 @@ async function runProcessStageDelayMonitorWorkflow() {
                 statusCode: stage.status?.statusCode
               });
             });
-            repeatEventsEmitted += recipients.length;
+            repeatEventsEmitted += popupRecipients.length;
           }
         }
       });

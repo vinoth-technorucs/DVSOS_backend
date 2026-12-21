@@ -9,6 +9,7 @@ const { DEPARTMENT_ORDER, DEPARTMENT_ALIASES, normalizeDepartment } = require('.
 const { createAuditLog } = require('../../common/utils/audit.util');
 const { calculateBillingSummary, toOptionalNonNegativeNumber } = require('../../common/utils/billing.util');
 const chatService = require('../chat/chat.service');
+const { getSocket } = require('../../config/socket');
 
 const storageProvider = createStorageProvider();
 const ROLE_ALIASES = {
@@ -1068,6 +1069,16 @@ const createRequest = async (jobCardIdentifier, payload, user) => {
     console.error('[WhatsApp Error] Failed to send Twilio WhatsApp message:', error?.message || error);
   }
 
+  const io = getSocket();
+  if (io) {
+    io.emit('additional-work-updated', {
+      jobCardId: result.jobCard?.id || null,
+      locationId: result.jobCard?.locationId || null,
+      action: 'CREATED'
+    });
+    io.emit('jobCardQueueUpdate', { locationId: result.jobCard?.locationId || null });
+  }
+
   return {
     approval: toApprovalResource(result.approval),
     services: result.services.map(toServiceResource)
@@ -1296,7 +1307,9 @@ const handleTwilioWebhook = async (req) => {
     };
   }
 
-  return prisma.$transaction(async (tx) => {
+  let socketEventPayload = null;
+
+  const txResult = await prisma.$transaction(async (tx) => {
     let approval = null;
 
     const includeOptions = {
@@ -1557,12 +1570,29 @@ const handleTwilioWebhook = async (req) => {
       console.warn('[Chat] Failed to sync approval to chat history:', chatErr.message);
     }
 
+    socketEventPayload = {
+      jobCardId: approval.jobCardId,
+      locationId: approval.jobCard?.locationId || null,
+      decision
+    };
+
     return {
       approval: toApprovalResource(updatedApproval),
       alreadyResponded: false,
       replyText: `Thank you! Your response has been recorded. Additional work for Job Card #${approval.jobCard?.jobCardNo || ''} has been ${actionText}.`
     };
   }, { maxWait: 20000, timeout: 50000 });
+
+  if (socketEventPayload) {
+    const io = getSocket();
+    if (io) {
+      io.emit('additional-work-updated', socketEventPayload);
+      io.emit('jobCardQueueUpdate', { locationId: socketEventPayload.locationId });
+      io.emit('jobCardStatusChanged', { jobCardId: socketEventPayload.jobCardId });
+    }
+  }
+
+  return txResult;
 };
 
 module.exports = {
