@@ -447,6 +447,9 @@ const getJobCardForAdditionalWork = async (tx, jobCardIdentifier, user) => {
     workAssignments: {
       orderBy: { id: 'desc' },
       include: {
+        mechanic: {
+          select: { id: true, fullName: true, employeeCode: true, mobileNo: true }
+        },
         assignedUser: {
           select: { id: true, fullName: true, employeeCode: true, mobileNo: true }
         },
@@ -710,7 +713,7 @@ const buildJobCardResource = (jobCard) => {
     technician: Array.from(
       new Set(
         (jobCard.workAssignments || [])
-          .map((assignment) => assignment.assignedUser && assignment.assignedUser.fullName)
+          .map((assignment) => (assignment.mechanic && assignment.mechanic.fullName) || (assignment.assignedUser && assignment.assignedUser.fullName))
           .filter(Boolean)
       )
     ).join(', ') || null,

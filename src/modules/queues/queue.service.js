@@ -425,6 +425,7 @@ const queueJobCardSelect = {
         select: {
           id: true,
           assignedUserId: true,
+          mechanicId: true,
           bayId: true,
           assignedAt: true,
           startedAt: true,
@@ -589,7 +590,8 @@ const toAssignmentResponse = (assignment) => ({
   id: assignment.id,
   jobCardId: assignment.jobCardId,
   jobCardServiceId: assignment.jobCardServiceId,
-  assignedUserId: assignment.assignedUserId,
+  assignedUserId: assignment.mechanicId || assignment.assignedUserId || null,
+  mechanicId: assignment.mechanicId || null,
   bayId: assignment.bayId || null,
   assignedById: assignment.assignedById,
   assignedAt: assignment.assignedAt,
@@ -608,7 +610,7 @@ const toAssignmentResponse = (assignment) => ({
 const assignWork = async (jobCardId, payload, user) => {
   const id = Number(jobCardId);
   const department = getAssignDepartment(payload);
-  const assignedUserId = Number(payload.assignedUserId);
+  const assignedMechanicId = Number(payload.mechanicId || payload.assignedUserId);
   const bayId = Number(payload.bayId);
   const requestedServiceIds = Array.isArray(payload.jobCardServiceIds) ? payload.jobCardServiceIds.map(Number) : undefined;
 
@@ -629,27 +631,30 @@ const assignWork = async (jobCardId, payload, user) => {
       throw createHttpError(400, 'Job card is not available in this queue');
     }
 
-    const assignedUser = await tx.user.findFirst({
+    const assignedMechanic = await tx.mechanic.findFirst({
       where: {
-        id: assignedUserId,
+        id: assignedMechanicId,
         isActive: true,
-        ...(jobCard.locationId ? { locationId: jobCard.locationId } : {})
+        ...(jobCard.locationId ? { OR: [{ locationId: jobCard.locationId }, { locationId: null }] } : {})
       },
       select: {
         id: true,
-        fullName: true
+        fullName: true,
+        maxVehicleLimit: true
       }
     });
 
-    if (!assignedUser) {
-      throw createHttpError(400, 'Assigned user is invalid or inactive for this location');
+    if (!assignedMechanic) {
+      throw createHttpError(400, 'Selected mechanic is invalid or inactive for this location');
     }
 
     await assertMechanicHasCapacity(tx, {
-      mechanicId: assignedUserId,
+      mechanicId: assignedMechanic.id,
+      idField: 'mechanicId',
       locationId: jobCard.locationId,
       excludeJobCardId: id,
-      mechanicName: assignedUser.fullName
+      mechanicName: assignedMechanic.fullName,
+      maxLimit: assignedMechanic.maxVehicleLimit
     });
 
     const bay = await tx.bay.findFirst({
@@ -727,7 +732,8 @@ const assignWork = async (jobCardId, payload, user) => {
         jobCardId: jobCard.id,
         jobCardServiceId,
         statusId,
-        assignedUserId,
+        mechanicId: assignedMechanic.id,
+        assignedUserId: null,
         bayId: bay.id,
         assignedById: user && user.userId ? user.userId : null,
         remarks: payload.remarks ? String(payload.remarks).trim() : null,
@@ -819,10 +825,10 @@ const assignWork = async (jobCardId, payload, user) => {
       actionType: 'CREATE',
       performedByUserId: user && (user.userId || user.id) ? (user.userId || user.id) : 1,
       recordName: jobCard.jobCardNo,
-      comments: `Work assigned to ${assignedUser.fullName || assignedUserId}`,
+      comments: `Work assigned to ${assignedMechanic.fullName || assignedMechanicId}`,
       locationId: jobCard.locationId,
       details: [
-        { fieldName: 'mechanic', oldValue: null, newValue: assignedUser.fullName || String(assignedUserId), dataType: 'string' },
+        { fieldName: 'mechanic', oldValue: null, newValue: assignedMechanic.fullName || String(assignedMechanicId), dataType: 'string' },
         { fieldName: 'bay', oldValue: null, newValue: bay.bayName, dataType: 'string' },
         { fieldName: 'department', oldValue: null, newValue: department, dataType: 'string' },
         { fieldName: 'status', oldValue: null, newValue: 'ASSIGNED', dataType: 'string' }
@@ -841,7 +847,7 @@ const assignWork = async (jobCardId, payload, user) => {
 const reassignWork = async (jobCardId, payload, user) => {
   const id = Number(jobCardId);
   const department = getAssignDepartment(payload);
-  const assignedUserId = Number(payload.assignedUserId);
+  const assignedMechanicId = Number(payload.mechanicId || payload.assignedUserId);
   const bayId = Number(payload.bayId);
 
   return prisma.$transaction(async (tx) => {
@@ -857,27 +863,30 @@ const reassignWork = async (jobCardId, payload, user) => {
       throw createHttpError(404, 'Job card not found');
     }
 
-    const assignedUser = await tx.user.findFirst({
+    const assignedMechanic = await tx.mechanic.findFirst({
       where: {
-        id: assignedUserId,
+        id: assignedMechanicId,
         isActive: true,
-        ...(jobCard.locationId ? { locationId: jobCard.locationId } : {})
+        ...(jobCard.locationId ? { OR: [{ locationId: jobCard.locationId }, { locationId: null }] } : {})
       },
       select: {
         id: true,
-        fullName: true
+        fullName: true,
+        maxVehicleLimit: true
       }
     });
 
-    if (!assignedUser) {
-      throw createHttpError(400, 'Assigned user is invalid or inactive for this location');
+    if (!assignedMechanic) {
+      throw createHttpError(400, 'Selected mechanic is invalid or inactive for this location');
     }
 
     await assertMechanicHasCapacity(tx, {
-      mechanicId: assignedUserId,
+      mechanicId: assignedMechanic.id,
+      idField: 'mechanicId',
       locationId: jobCard.locationId,
       excludeJobCardId: id,
-      mechanicName: assignedUser.fullName
+      mechanicName: assignedMechanic.fullName,
+      maxLimit: assignedMechanic.maxVehicleLimit
     });
 
     const bay = await tx.bay.findFirst({
@@ -957,13 +966,19 @@ const reassignWork = async (jobCardId, payload, user) => {
 
     const previousAssignment = departmentServices
       .flatMap((service) => service.workAssignments || [])
-      .find((assignment) => !assignment.completedAt && assignment.assignedUserId);
+      .find((assignment) => !assignment.completedAt && (assignment.mechanicId || assignment.assignedUserId));
 
     let oldUserName = null;
     let oldBayName = null;
 
     if (previousAssignment) {
-      if (previousAssignment.assignedUserId) {
+      if (previousAssignment.mechanicId) {
+        const oldMechanic = await tx.mechanic.findUnique({
+          where: { id: previousAssignment.mechanicId },
+          select: { fullName: true }
+        });
+        oldUserName = oldMechanic?.fullName || String(previousAssignment.mechanicId);
+      } else if (previousAssignment.assignedUserId) {
         const oldUser = await tx.user.findUnique({
           where: { id: previousAssignment.assignedUserId },
           select: { fullName: true }
@@ -986,7 +1001,8 @@ const reassignWork = async (jobCardId, payload, user) => {
         }
       },
       data: {
-        assignedUserId,
+        mechanicId: assignedMechanic.id,
+        assignedUserId: null,
         bayId: bay.id,
         assignedById: user && user.userId ? user.userId : null,
         modifiedById: user && user.userId ? user.userId : null,
@@ -1047,13 +1063,13 @@ const reassignWork = async (jobCardId, payload, user) => {
       actionType: 'UPDATE',
       performedByUserId: user && (user.userId || user.id) ? (user.userId || user.id) : 1,
       recordName: jobCard.jobCardNo,
-      comments: `Work reassigned from ${oldUserName || 'previous mechanic'} to ${assignedUser.fullName || assignedUserId}`,
+      comments: `Work reassigned from ${oldUserName || 'previous mechanic'} to ${assignedMechanic.fullName || assignedMechanicId}`,
       locationId: jobCard.locationId,
       details: [
         {
           fieldName: 'mechanic',
           oldValue: oldUserName,
-          newValue: assignedUser.fullName || String(assignedUserId),
+          newValue: assignedMechanic.fullName || String(assignedMechanicId),
           dataType: 'string'
         },
         {

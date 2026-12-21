@@ -250,6 +250,7 @@ const getVehicleHistory = async (idOrSlug, query, user) => {
       },
       workAssignments: {
         include: {
+          mechanic: { select: { fullName: true } },
           assignedUser: { select: { fullName: true } }
         }
       }
@@ -266,7 +267,7 @@ const getVehicleHistory = async (idOrSlug, query, user) => {
     services: job.services.map(s => s.serviceItem?.name).filter(Boolean),
     cost: Number(job.totalEstimate) || 0,
     status: job.currentStatus?.statusCode || 'PENDING',
-    technician: job.workAssignments[0]?.assignedUser?.fullName || 'Unassigned',
+    technician: job.workAssignments[0]?.mechanic?.fullName || job.workAssignments[0]?.assignedUser?.fullName || 'Unassigned',
     complaint: job.customerComplaint || 'No specific complaints',
     notes: job.additionalNotes || ''
   }));

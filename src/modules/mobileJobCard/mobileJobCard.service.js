@@ -744,6 +744,14 @@ const jobCardListSelect = {
     select: {
       id: true,
       assignedUserId: true,
+      mechanicId: true,
+      mechanic: {
+        select: {
+          id: true,
+          fullName: true,
+          employeeCode: true
+        }
+      },
       assignedUser: {
         select: {
           id: true,
@@ -975,6 +983,14 @@ const jobCardDetailSelect = {
     select: {
       id: true,
       assignedUserId: true,
+      mechanicId: true,
+      mechanic: {
+        select: {
+          id: true,
+          fullName: true,
+          employeeCode: true
+        }
+      },
       assignedUser: {
         select: {
           id: true,
@@ -1085,13 +1101,19 @@ const toAssignmentSummary = (assignment) => ({
       statusName: assignment.status.statusName
     }
     : null,
-  assignedUser: assignment.assignedUser
+  assignedUser: assignment.mechanic
     ? {
-      id: assignment.assignedUser.id,
-      fullName: assignment.assignedUser.fullName,
-      employeeCode: assignment.assignedUser.employeeCode
+      id: assignment.mechanic.id,
+      fullName: assignment.mechanic.fullName,
+      employeeCode: assignment.mechanic.employeeCode
     }
-    : null,
+    : (assignment.assignedUser
+      ? {
+        id: assignment.assignedUser.id,
+        fullName: assignment.assignedUser.fullName,
+        employeeCode: assignment.assignedUser.employeeCode
+      }
+      : null),
   service: assignment.jobCardService
     ? {
       id: assignment.jobCardService.id,
@@ -2843,24 +2865,33 @@ const resumeJobCardService = async (jobCardId, serviceId, bayId, mechanicId, use
       data: { serviceStatusId: assignedServiceStatus.id, modifiedById: user?.userId || null }
     });
 
-    const assignedMechanic = await tx.user.findUnique({
-      where: { id: Number(mechanicId) },
-      select: { id: true, fullName: true }
+    const assignedMechanic = await tx.mechanic.findFirst({
+      where: {
+        id: Number(mechanicId),
+        isActive: true
+      },
+      select: { id: true, fullName: true, maxVehicleLimit: true }
     });
+
+    if (!assignedMechanic) {
+      throw createHttpError(400, 'Selected mechanic is invalid or inactive');
+    }
 
     await assertMechanicHasCapacity(tx, {
-      mechanicId: Number(mechanicId),
+      mechanicId: assignedMechanic.id,
+      idField: 'mechanicId',
       locationId: service.jobCard?.locationId || user?.locationId || null,
       excludeJobCardId: parsedJobCardId,
-      mechanicName: assignedMechanic?.fullName
+      mechanicName: assignedMechanic.fullName,
+      maxLimit: assignedMechanic.maxVehicleLimit
     });
 
-    // Create new work assignment
     const newAssignment = await tx.workAssignment.create({
       data: {
         jobCardId: parsedJobCardId,
         jobCardServiceId: parsedServiceId,
-        assignedUserId: Number(mechanicId),
+        mechanicId: assignedMechanic.id,
+        assignedUserId: null,
         assignedById: user?.userId || null,
         bayId: Number(bayId),
         statusId: assignedAssignmentStatus.id,

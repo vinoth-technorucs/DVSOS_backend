@@ -539,6 +539,7 @@ const getFloorSupervisorDashboard = async ({ locationId } = {}) => {
       currentStatus: true,
       workAssignments: {
         include: {
+          mechanic: true,
           assignedUser: true
         }
       },
@@ -591,7 +592,7 @@ const getFloorSupervisorDashboard = async ({ locationId } = {}) => {
     const assignment = jc.workAssignments && jc.workAssignments.length > 0 ? jc.workAssignments[0] : null;
     if (jc.workAssignments && jc.workAssignments.length > 0) {
       // Just pick the first assigned mechanic for display, or could join them
-      mechanicText = assignment.assignedUser?.fullName || 'Unassigned';
+      mechanicText = assignment.mechanic?.fullName || assignment.assignedUser?.fullName || 'Unassigned';
     }
     const bay = assignment && assignment.bayId ? toDashboardBay(bayMap.get(assignment.bayId)) : null;
 
@@ -652,6 +653,7 @@ const getManagerDashboard = async ({ locationId, page = 1, limit = 5 } = {}) => 
       workAssignments: {
         include: {
           status: true,
+          mechanic: true,
           assignedUser: true,
           jobCardService: {
             include: {
@@ -735,7 +737,7 @@ const getManagerDashboard = async ({ locationId, page = 1, limit = 5 } = {}) => 
     // Extract technician (just pick the first active/assigned one)
     let technician = '';
     if (jc.workAssignments?.length > 0) {
-      technician = jc.workAssignments[0].assignedUser?.fullName || '';
+      technician = jc.workAssignments[0].mechanic?.fullName || jc.workAssignments[0].assignedUser?.fullName || '';
     }
 
     const servicesList = jc.services?.map(s => s.serviceItem?.name).filter(Boolean) || [];
@@ -806,6 +808,7 @@ const getBodyShopDashboard = async ({ locationId } = {}) => {
       currentStatus: true,
       workAssignments: {
         include: {
+          mechanic: true,
           assignedUser: true
         }
       },
@@ -871,7 +874,7 @@ const getBodyShopDashboard = async ({ locationId } = {}) => {
     // Attempt to find mechanic from work assignments
     const assignment = jc.workAssignments && jc.workAssignments.length > 0 ? jc.workAssignments[0] : null;
     if (jc.workAssignments && jc.workAssignments.length > 0) {
-      mechanicText = assignment.assignedUser?.fullName || 'Unassigned';
+      mechanicText = assignment.mechanic?.fullName || assignment.assignedUser?.fullName || 'Unassigned';
     }
     const bay = assignment && assignment.bayId ? toDashboardBay(bayMap.get(assignment.bayId)) : null;
 

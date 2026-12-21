@@ -94,6 +94,7 @@ const MENU_SEED_DATA = [
           { name: 'Brands', path: '/master-brands', icon: 'Car' },
           // { name: 'Service Categories', path: '/master-categories', icon: 'ClipboardList' },
           { name: 'Service Items', path: '/master-items', icon: 'Wrench' },
+          { name: 'Mechanics', path: '/master-mechanics', icon: 'Wrench' },
           { name: 'Modules', path: '/modules', icon: 'Package' },
           { name: 'Statuses', path: '/master-statuses', icon: 'CheckSquare' },
           { name: 'Bays', path: '/md-bays', icon: 'Tool' }

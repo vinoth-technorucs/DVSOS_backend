@@ -847,7 +847,8 @@ const toAssignmentSummary = (assignment, bayMap = new Map()) => {
     jobCardServiceId: assignment.jobCardServiceId,
     // Keep assignedUserId for all services including water wash started by supervisor/manager/MD
     // Previously: assignedUserId: isWaterWash ? null : assignment.assignedUserId,
-    assignedUserId: assignment.assignedUserId || null,
+    assignedUserId: assignment.mechanicId || assignment.assignedUserId || null,
+    mechanicId: assignment.mechanicId || null,
     bayId: isWaterWash ? null : (assignment.bayId || null),
     bay: isWaterWash ? null : (assignment.bayId ? toBaySummary(bayMap.get(assignment.bayId)) : null),
     assignedAt: assignment.assignedAt,
@@ -860,16 +861,21 @@ const toAssignmentSummary = (assignment, bayMap = new Map()) => {
         statusName: assignment.status.statusName
       }
       : null,
-    // Return assignedUser for water wash so employee details who started can be displayed
-    // Previously: assignedUser: isWaterWash ? null : (assignment.assignedUser ? ... : null),
-    assignedUser: assignment.assignedUser
+    assignedUser: assignment.mechanic
       ? {
-        id: assignment.assignedUser.id,
-        fullName: assignment.assignedUser.fullName,
-        employeeCode: assignment.assignedUser.employeeCode,
-        mobileNo: assignment.assignedUser.mobileNo
+        id: assignment.mechanic.id,
+        fullName: assignment.mechanic.fullName,
+        employeeCode: assignment.mechanic.employeeCode,
+        mobileNo: assignment.mechanic.mobileNo
       }
-      : null,
+      : (assignment.assignedUser
+        ? {
+          id: assignment.assignedUser.id,
+          fullName: assignment.assignedUser.fullName,
+          employeeCode: assignment.assignedUser.employeeCode,
+          mobileNo: assignment.assignedUser.mobileNo
+        }
+        : null),
     service: assignment.jobCardService
       ? {
         id: assignment.jobCardService.id,
@@ -1330,6 +1336,14 @@ const listJobCards = async (query, user) => {
         },
         workAssignments: {
           include: {
+            mechanic: {
+              select: {
+                id: true,
+                fullName: true,
+                employeeCode: true,
+                mobileNo: true
+              }
+            },
             assignedUser: {
               select: {
                 id: true,
@@ -1518,6 +1532,9 @@ const JOB_CARD_INCLUDE = {
   },
   workAssignments: {
     include: {
+      mechanic: {
+        select: { id: true, fullName: true, employeeCode: true, mobileNo: true }
+      },
       assignedUser: {
         select: { id: true, fullName: true, employeeCode: true, mobileNo: true }
       },
@@ -2340,6 +2357,9 @@ const updateJobCard = async (id, payload, user) => {
         },
         workAssignments: {
           include: {
+            mechanic: {
+              select: { id: true, fullName: true, employeeCode: true, mobileNo: true }
+            },
             assignedUser: {
               select: { id: true, fullName: true, employeeCode: true, mobileNo: true }
             },
@@ -2619,23 +2639,33 @@ const resumeJobCardService = async (jobCardId, serviceId, bayId, mechanicId, use
       data: { serviceStatusId: assignedServiceStatus.id, modifiedById: user?.userId || null }
     });
 
-    const assignedMechanic = await tx.user.findUnique({
-      where: { id: Number(mechanicId) },
-      select: { id: true, fullName: true }
+    const assignedMechanic = await tx.mechanic.findFirst({
+      where: {
+        id: Number(mechanicId),
+        isActive: true
+      },
+      select: { id: true, fullName: true, maxVehicleLimit: true }
     });
 
+    if (!assignedMechanic) {
+      throw createHttpError(400, 'Selected mechanic is invalid or inactive');
+    }
+
     await assertMechanicHasCapacity(tx, {
-      mechanicId: Number(mechanicId),
+      mechanicId: assignedMechanic.id,
+      idField: 'mechanicId',
       locationId: service.jobCard.locationId || user?.locationId || null,
       excludeJobCardId: parsedJobCardId,
-      mechanicName: assignedMechanic?.fullName
+      mechanicName: assignedMechanic.fullName,
+      maxLimit: assignedMechanic.maxVehicleLimit
     });
 
     const newAssignment = await tx.workAssignment.create({
       data: {
         jobCardId: parsedJobCardId,
         jobCardServiceId: service.id,
-        assignedUserId: Number(mechanicId),
+        mechanicId: assignedMechanic.id,
+        assignedUserId: null,
         assignedById: user?.userId || 1,
         bayId: Number(bayId),
         statusId: assignedAssignmentStatus.id,
