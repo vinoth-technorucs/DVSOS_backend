@@ -1,6 +1,7 @@
 const prisma = require('../../config/db');
 const { STATUS_MODULE_CODES, resolveStatusIdFromCodes, resolveStatusById, resolveOrEnsureStatus } = require('../../common/utils/status.util');
 const { createAuditLog, buildChangeDetails } = require('../../common/utils/audit.util');
+const { assertMechanicHasCapacity } = require('../../common/utils/mechanicWorkload.util');
 const { getSocket } = require('../../config/socket');
 const { startStage, completeStage } = require('../processStageTracking/processStageTracking.service');
 const {
@@ -644,6 +645,13 @@ const assignWork = async (jobCardId, payload, user) => {
       throw createHttpError(400, 'Assigned user is invalid or inactive for this location');
     }
 
+    await assertMechanicHasCapacity(tx, {
+      mechanicId: assignedUserId,
+      locationId: jobCard.locationId,
+      excludeJobCardId: id,
+      mechanicName: assignedUser.fullName
+    });
+
     const bay = await tx.bay.findFirst({
       where: {
         id: bayId,
@@ -864,6 +872,13 @@ const reassignWork = async (jobCardId, payload, user) => {
     if (!assignedUser) {
       throw createHttpError(400, 'Assigned user is invalid or inactive for this location');
     }
+
+    await assertMechanicHasCapacity(tx, {
+      mechanicId: assignedUserId,
+      locationId: jobCard.locationId,
+      excludeJobCardId: id,
+      mechanicName: assignedUser.fullName
+    });
 
     const bay = await tx.bay.findFirst({
       where: {

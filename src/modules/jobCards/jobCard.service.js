@@ -7,6 +7,7 @@ const { DEPARTMENT_ORDER, DEPARTMENT_ALIASES, normalizeDepartment, getServiceDep
 const { syncAssignmentPendingStages, skipDepartmentAssignmentPendingStage } = require('../processStageTracking/departmentAssignmentStage.service');
 const { startStage, completeStage } = require('../processStageTracking/processStageTracking.service');
 const { calculateBillingSummary, toOptionalNonNegativeNumber } = require('../../common/utils/billing.util');
+const { assertMechanicHasCapacity } = require('../../common/utils/mechanicWorkload.util');
 const { createStorageProvider } = require('../../providers/storage/storage.provider');
 
 const storageProvider = createStorageProvider();
@@ -2616,6 +2617,18 @@ const resumeJobCardService = async (jobCardId, serviceId, bayId, mechanicId, use
     await tx.jobCardService.update({
       where: { id: service.id },
       data: { serviceStatusId: assignedServiceStatus.id, modifiedById: user?.userId || null }
+    });
+
+    const assignedMechanic = await tx.user.findUnique({
+      where: { id: Number(mechanicId) },
+      select: { id: true, fullName: true }
+    });
+
+    await assertMechanicHasCapacity(tx, {
+      mechanicId: Number(mechanicId),
+      locationId: service.jobCard.locationId || user?.locationId || null,
+      excludeJobCardId: parsedJobCardId,
+      mechanicName: assignedMechanic?.fullName
     });
 
     const newAssignment = await tx.workAssignment.create({

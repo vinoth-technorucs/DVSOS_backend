@@ -12,6 +12,7 @@ const { completeStage } = require('../processStageTracking/processStageTracking.
 const { startNextAssignmentPendingStage, syncAssignmentPendingStages } = require('../processStageTracking/departmentAssignmentStage.service');
 const { getServiceDepartment, normalizeDepartment } = require('../../common/utils/department.util');
 const { calculateBillingSummary, toOptionalNonNegativeNumber } = require('../../common/utils/billing.util');
+const { assertMechanicHasCapacity } = require('../../common/utils/mechanicWorkload.util');
 const jobCardService = require('../jobCards/jobCard.service');
 const { updateAssignedAdvisorOnJobCard, notifyJobCardCreated } = require('../advisorAssignment/advisorAssignment.service');
 const { getSocket } = require('../../config/socket');
@@ -2840,6 +2841,18 @@ const resumeJobCardService = async (jobCardId, serviceId, bayId, mechanicId, use
     await tx.jobCardService.update({
       where: { id: parsedServiceId },
       data: { serviceStatusId: assignedServiceStatus.id, modifiedById: user?.userId || null }
+    });
+
+    const assignedMechanic = await tx.user.findUnique({
+      where: { id: Number(mechanicId) },
+      select: { id: true, fullName: true }
+    });
+
+    await assertMechanicHasCapacity(tx, {
+      mechanicId: Number(mechanicId),
+      locationId: service.jobCard?.locationId || user?.locationId || null,
+      excludeJobCardId: parsedJobCardId,
+      mechanicName: assignedMechanic?.fullName
     });
 
     // Create new work assignment

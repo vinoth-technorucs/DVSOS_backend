@@ -6,6 +6,11 @@ const { generateUniqueCode, CODE_CONFIG } = require('../../common/utils/code.uti
 const { generateSlug, generateUniqueSlug } = require('../../common/utils/slug.util');
 const { generateRandomPassword, sendWelcomeEmail } = require('../../utils/welcomeEmailHelper');
 const { createAuditLog, buildChangeDetails } = require('../../common/utils/audit.util');
+const {
+  getMechanicActiveJobCounts,
+  getMechanicPeriodVehicleCounts,
+  getMechanicAvailability
+} = require('../../common/utils/mechanicWorkload.util');
 
 const ADMIN_ROLE_SLUGS = new Set(['admin', 'super_admin']);
 const MANAGING_DIRECTOR_ROLE = 'managing_director';
@@ -630,51 +635,26 @@ const listMechanicDropdown = async (query, actor) => {
   });
 
   const userIds = users.map((user) => user.id);
-  const activeAssignments = userIds.length > 0
-    ? await prisma.workAssignment.findMany({
-      where: {
-        assignedUserId: {
-          in: userIds
-        },
-        completedAt: null,
-        ...(locationId ? { locationId } : {}),
-        jobCardService: {
-          serviceItem: {
-            category: {
-              OR: getServiceCategoryAliases(category).map((alias) => ({
-                slug: String(alias).trim().toLowerCase().replace(/[_\s]+/g, '-')
-              }))
-            }
-          }
-        }
-      },
-      select: {
-        assignedUserId: true,
-        jobCardId: true
-      }
-    })
-    : [];
-  const activeJobMap = activeAssignments.reduce((map, assignment) => {
-    if (!map.has(assignment.assignedUserId)) {
-      map.set(assignment.assignedUserId, new Set());
-    }
-    map.get(assignment.assignedUserId).add(assignment.jobCardId);
-    return map;
-  }, new Map());
+  const [activeCountMap, periodCountMap] = await Promise.all([
+    getMechanicActiveJobCounts(prisma, userIds, { locationId }),
+    getMechanicPeriodVehicleCounts(prisma, userIds, { locationId })
+  ]);
 
-  return users.map((user) => ({
-    id: user.id,
-    fullName: user.fullName,
-    employeeCode: user.employeeCode,
-    mobile: user.mobileNo,
-    locationId: user.locationId,
-    role: user.role,
-    activeJobCount: activeJobMap.get(user.id)?.size || 0,
-    availability: activeJobMap.get(user.id)?.size ? 'BUSY' : 'AVAILABLE',
-    availabilityLabel: activeJobMap.get(user.id)?.size
-      ? `Busy (${activeJobMap.get(user.id).size} job${activeJobMap.get(user.id).size > 1 ? 's' : ''})`
-      : 'Available'
-  })).sort((a, b) => {
+  return users.map((user) => {
+    const activeJobCount = activeCountMap.get(user.id) || 0;
+    const periodCounts = periodCountMap.get(user.id) || { monthlyVehicleCount: 0, yearlyVehicleCount: 0 };
+    return {
+      id: user.id,
+      fullName: user.fullName,
+      employeeCode: user.employeeCode,
+      mobile: user.mobileNo,
+      locationId: user.locationId,
+      role: user.role,
+      ...getMechanicAvailability(activeJobCount),
+      monthlyVehicleCount: periodCounts.monthlyVehicleCount,
+      yearlyVehicleCount: periodCounts.yearlyVehicleCount
+    };
+  }).sort((a, b) => {
     return a.activeJobCount - b.activeJobCount || a.fullName.localeCompare(b.fullName);
   });
 };
@@ -683,7 +663,21 @@ const getUserDetail = async (id, actor) => {
   const user = await resolveUserByIdentifier(id);
   assertMdCanAccessUser(actor, user);
 
-  return toPublicUser(user);
+  const [activeCountMap, periodCountMap] = await Promise.all([
+    getMechanicActiveJobCounts(prisma, [user.id], { locationId: user.locationId }),
+    getMechanicPeriodVehicleCounts(prisma, [user.id], { locationId: user.locationId })
+  ]);
+  const activeJobCount = activeCountMap.get(user.id) || 0;
+  const periodCounts = periodCountMap.get(user.id) || { monthlyVehicleCount: 0, yearlyVehicleCount: 0 };
+
+  return {
+    ...toPublicUser(user),
+    vehicleWorkload: {
+      ...getMechanicAvailability(activeJobCount),
+      monthlyVehicleCount: periodCounts.monthlyVehicleCount,
+      yearlyVehicleCount: periodCounts.yearlyVehicleCount
+    }
+  };
 };
 
 const updateUserStatus = async (id, { isActive }, actor) => {
