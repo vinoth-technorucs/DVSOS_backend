@@ -77,9 +77,41 @@ const twilioWebhook = async (req, res, next) => {
   }
 };
 
+const approveApproval = async (req, res, next) => {
+  try {
+    const data = await service.respondToApprovalByAdmin(req.params.id, 'APPROVED', req.body, req.user);
+
+    return apiResponse(res, {
+      statusCode: 200,
+      success: true,
+      message: 'Additional work approved successfully',
+      data
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const rejectApproval = async (req, res, next) => {
+  try {
+    const data = await service.respondToApprovalByAdmin(req.params.id, 'REJECTED', req.body, req.user);
+
+    return apiResponse(res, {
+      statusCode: 200,
+      success: true,
+      message: 'Additional work rejected successfully',
+      data
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 module.exports = {
   getContext,
   listRequests,
   createRequest,
+  approveApproval,
+  rejectApproval,
   twilioWebhook
 };

@@ -1232,6 +1232,341 @@ const fetchAndStoreIncomingMedia = async (mediaUrl, contentType) => {
   }
 };
 
+const APPROVAL_DECISION_INCLUDE = {
+  jobCard: {
+    include: {
+      currentStatus: true,
+      customer: true,
+      workAssignments: {
+        orderBy: { id: 'desc' },
+        include: {
+          jobCardService: {
+            include: {
+              serviceItem: {
+                include: {
+                  category: true
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  status: true,
+  services: {
+    include: {
+      approvalStatus: true,
+      serviceStatus: true,
+      serviceItem: {
+        include: {
+          category: true
+        }
+      }
+    }
+  }
+};
+
+const emitApprovalUpdateEvents = (socketEventPayload) => {
+  if (!socketEventPayload) return;
+  const io = getSocket();
+  if (io) {
+    io.emit('additional-work-updated', socketEventPayload);
+    io.emit('jobCardQueueUpdate', { locationId: socketEventPayload.locationId });
+    io.emit('jobCardStatusChanged', { jobCardId: socketEventPayload.jobCardId });
+  }
+};
+
+const applyApprovalDecision = async (tx, approval, decision, options = {}) => {
+  const {
+    responseText = '',
+    performedByUserId = null,
+    auditComment = '',
+    systemMessageText = '',
+    incomingMediaUrl = null,
+    customerDisplayText = '',
+    customerProfileName = 'Customer',
+    includeCustomerChatMessage = false
+  } = options;
+
+  const approvalStatus = await resolveRequiredStatus(
+    tx,
+    STATUS_MODULE_CODES.APPROVAL_STATUS,
+    [decision],
+    `${decision.toLowerCase()} approval`
+  );
+  const serviceStatusId = decision === 'REJECTED'
+    ? await resolveRequiredStatusId(tx, STATUS_MODULE_CODES.JOB_CARD_SERVICE, ['REJECTED'], 'Rejected job card service')
+    : null;
+  const now = new Date();
+
+  await tx.jobCardApproval.update({
+    where: { id: approval.id },
+    data: {
+      statusId: approvalStatus.id,
+      customerResponse: responseText,
+      respondedAt: now,
+      modifiedById: performedByUserId
+    }
+  });
+
+  const department = approval.services.length > 0 ? getServiceDepartment(approval.services[0]) : null;
+  // Fall back to the most recent completed assignment if the mechanic already finished before approval
+  const departmentAssignments = department
+    ? approval.jobCard.workAssignments.filter(
+      (wa) => getServiceDepartment(wa.jobCardService) === department
+    )
+    : [];
+  const activeAssignment =
+    departmentAssignments.find((wa) => !wa.completedAt) ||
+    departmentAssignments[0] ||
+    null;
+
+  const actualServiceStatusId = serviceStatusId || (
+    (decision === 'APPROVED' && activeAssignment)
+      ? activeAssignment.jobCardService.serviceStatusId
+      : undefined
+  );
+
+  await tx.jobCardService.updateMany({
+    where: {
+      approvalId: approval.id
+    },
+    data: {
+      approvalStatusId: approvalStatus.id,
+      ...(actualServiceStatusId ? { serviceStatusId: actualServiceStatusId } : {}),
+      modifiedById: performedByUserId
+    }
+  });
+
+  if (decision === 'APPROVED' && activeAssignment) {
+    for (const service of approval.services) {
+      await tx.workAssignment.create({
+        data: {
+          locationId: approval.jobCard.locationId,
+          jobCardId: approval.jobCard.id,
+          jobCardServiceId: service.id,
+          statusId: activeAssignment.statusId,
+          assignedUserId: activeAssignment.assignedUserId,
+          bayId: activeAssignment.bayId,
+          assignedById: performedByUserId,
+          createdById: performedByUserId,
+          assignedAt: new Date(),
+          ...(activeAssignment.startedAt ? { startedAt: new Date() } : {})
+        }
+      });
+    }
+  }
+
+  const activeServices = await tx.jobCardService.findMany({
+    where: {
+      jobCardId: approval.jobCardId,
+      OR: [
+        { approvalStatusId: null },
+        { approvalStatus: { statusCode: { not: 'REJECTED' } } }
+      ]
+    },
+    select: { basePrice: true, price: true, quantity: true }
+  });
+
+  const approvalPricingProfile = await resolveCustomerPricing(tx, approval.jobCard.customerId, approval.jobCard.locationId);
+  const billingSummary = calculateAuthoritativeBilling({
+    services: activeServices.map((s) => ({
+      basePrice: Number(s.basePrice ?? s.price ?? 0),
+      price: Number(s.price ?? 0),
+      quantity: s.quantity || 1,
+      isExcludedFromBill: false
+    })),
+    pricingProfile: approvalPricingProfile,
+    taxRate: approval.jobCard.taxRate !== null && approval.jobCard.taxRate !== undefined
+      ? Number(approval.jobCard.taxRate)
+      : approvalPricingProfile.defaultTaxRate,
+    allowAdminOverrides: false
+  });
+
+  await tx.jobCard.update({
+    where: { id: approval.jobCardId },
+    data: {
+      approvalStatusId: approvalStatus.id,
+      serviceSubtotal: billingSummary.serviceSubtotal,
+      taxRate: billingSummary.taxRate,
+      taxAmount: billingSummary.taxAmount,
+      discountType: billingSummary.discountType,
+      discountValue: billingSummary.discountValue,
+      discountAmount: billingSummary.discountAmount,
+      finalAmount: billingSummary.finalAmount,
+      totalEstimate: billingSummary.finalAmount,
+      customerCategoryCode: billingSummary.customerCategoryCode,
+      priceMultiplier: billingSummary.priceMultiplier,
+      appliedPricingSource: billingSummary.appliedPricingSource
+    }
+  });
+
+  await refreshJobCardStatus(tx, approval.jobCardId, performedByUserId ? { userId: performedByUserId } : null);
+
+  const updatedApproval = await tx.jobCardApproval.findUnique({
+    where: { id: approval.id },
+    include: {
+      status: true,
+      services: {
+        include: {
+          serviceItem: {
+            include: {
+              category: true
+            }
+          },
+          approvalStatus: true,
+          serviceStatus: true
+        }
+      }
+    }
+  });
+
+  await createAuditLog(tx, {
+    moduleCode: 'additional-work',
+    moduleName: 'Additional Work',
+    tableName: 'job_card_approvals',
+    recordId: approval.id,
+    actionType: decision === 'APPROVED' ? 'APPROVE' : 'REJECT',
+    performedByUserId: performedByUserId || approval.createdById || approval.jobCard?.createdById || 1,
+    recordName: `${approval.jobCard?.jobCardNo || ''} - ${approval.approvalCode}`,
+    comments: auditComment,
+    locationId: approval.jobCard?.locationId || null,
+    details: [
+      {
+        fieldName: 'status',
+        oldValue: 'PENDING',
+        newValue: decision,
+        dataType: 'string'
+      },
+      {
+        fieldName: 'customerResponse',
+        oldValue: null,
+        newValue: responseText,
+        dataType: 'string'
+      },
+      {
+        fieldName: 'finalAmount',
+        oldValue: approval.jobCard?.finalAmount,
+        newValue: billingSummary.finalAmount,
+        dataType: 'number'
+      }
+    ]
+  });
+
+  const actionText = decision === 'APPROVED' ? 'approved' : 'declined';
+
+  try {
+    if (includeCustomerChatMessage) {
+      await chatService.addMessageToChat({
+        jobCardId: approval.jobCardId,
+        customerId: approval.jobCard.customerId,
+        customerMobile: approval.jobCard.customer?.mobileNo,
+        senderType: 'CUSTOMER',
+        senderName: customerProfileName,
+        text: customerDisplayText || (decision === 'APPROVED' ? 'Accept' : 'Reject'),
+        mediaUrl: incomingMediaUrl
+      });
+    }
+    await chatService.addMessageToChat({
+      jobCardId: approval.jobCardId,
+      customerId: approval.jobCard.customerId,
+      customerMobile: approval.jobCard.customer?.mobileNo,
+      senderType: 'SYSTEM',
+      senderName: 'Susee System',
+      text: systemMessageText || `Additional work estimate was ${actionText}.`
+    });
+  } catch (chatErr) {
+    console.warn('[Chat] Failed to sync approval to chat history:', chatErr.message);
+  }
+
+  return {
+    updatedApproval,
+    actionText,
+    socketEventPayload: {
+      jobCardId: approval.jobCardId,
+      locationId: approval.jobCard?.locationId || null,
+      decision
+    }
+  };
+};
+
+const respondToApprovalByAdmin = async (approvalId, decision, payload, user) => {
+  if (!isAdminUser(user)) {
+    throw createHttpError(403, 'Only Admin can approve or reject additional work on behalf of the customer');
+  }
+
+  await ensureAdditionalWorkSchema();
+
+  const parsedApprovalId = parsePositiveInt(approvalId, 'approval id');
+  const normalizedDecision = String(decision || '').trim().toUpperCase();
+  if (!['APPROVED', 'REJECTED'].includes(normalizedDecision)) {
+    throw createHttpError(400, 'Decision must be APPROVED or REJECTED');
+  }
+
+  const rawComment = payload?.comments ?? payload?.customerResponse ?? payload?.reason ?? '';
+  const trimmedComment = String(rawComment || '').trim();
+  const actorName = String(user?.fullName || user?.name || user?.emailId || 'Admin').trim();
+  const actionVerb = normalizedDecision === 'APPROVED' ? 'Approved' : 'Rejected';
+  const responseText = trimmedComment || `${actionVerb} by Admin (${actorName}) on behalf of customer`;
+  const performedByUserId = user?.userId || user?.id || null;
+
+  let socketEventPayload = null;
+
+  const txResult = await prisma.$transaction(async (tx) => {
+    const approval = await tx.jobCardApproval.findFirst({
+      where: {
+        id: parsedApprovalId,
+        approvalType: APPROVAL_TYPE_ADDITIONAL_WORK
+      },
+      include: APPROVAL_DECISION_INCLUDE
+    });
+
+    if (!approval) {
+      throw createHttpError(404, 'Additional work approval request not found');
+    }
+
+    const jobCardStatusCode = String(approval.jobCard?.currentStatus?.statusCode || '').trim().toUpperCase();
+    if (
+      jobCardStatusCode === 'PAYMENT_DONE'
+      || jobCardStatusCode === 'REJECTED'
+      || jobCardStatusCode.includes('DELIVERED')
+    ) {
+      throw createHttpError(400, 'Cannot modify approvals for a finalized or delivered job card');
+    }
+
+    const approvalStatusCode = String(approval.status?.statusCode || '').trim().toUpperCase();
+    if (approval.respondedAt || (approvalStatusCode && approvalStatusCode !== 'PENDING')) {
+      throw createHttpError(400, 'This approval request has already been responded to');
+    }
+
+    const actionText = normalizedDecision === 'APPROVED' ? 'approved' : 'rejected';
+    const systemMessageText = trimmedComment
+      ? `Additional work (${approval.approvalCode || `#${approval.id}`}) was ${actionText} by Admin (${actorName}) on behalf of customer. Comment: ${trimmedComment}`
+      : `Additional work (${approval.approvalCode || `#${approval.id}`}) was ${actionText} by Admin (${actorName}) on behalf of customer.`;
+
+    const decisionResult = await applyApprovalDecision(tx, approval, normalizedDecision, {
+      responseText,
+      performedByUserId,
+      auditComment: `Additional work ${actionText} by Admin (${actorName}) on behalf of customer`,
+      systemMessageText,
+      includeCustomerChatMessage: false
+    });
+
+    socketEventPayload = decisionResult.socketEventPayload;
+
+    return {
+      approval: toApprovalResource(decisionResult.updatedApproval),
+      jobCardId: approval.jobCardId,
+      decision: normalizedDecision
+    };
+  }, { maxWait: 20000, timeout: 50000 });
+
+  emitApprovalUpdateEvents(socketEventPayload);
+
+  return txResult;
+};
+
 const handleTwilioWebhook = async (req) => {
   await ensureAdditionalWorkSchema();
 
@@ -1332,46 +1667,13 @@ const handleTwilioWebhook = async (req) => {
   const txResult = await prisma.$transaction(async (tx) => {
     let approval = null;
 
-    const includeOptions = {
-      jobCard: {
-        include: {
-          workAssignments: {
-            orderBy: { id: 'desc' },
-            include: {
-              jobCardService: {
-                include: {
-                  serviceItem: {
-                    include: {
-                      category: true
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      },
-      status: true,
-      services: {
-        include: {
-          approvalStatus: true,
-          serviceStatus: true,
-          serviceItem: {
-            include: {
-              category: true
-            }
-          }
-        }
-      }
-    };
-
     if (approvalCode) {
       approval = await tx.jobCardApproval.findFirst({
         where: {
           approvalCode: approvalCode.toUpperCase(),
           approvalType: APPROVAL_TYPE_ADDITIONAL_WORK
         },
-        include: includeOptions
+        include: APPROVAL_DECISION_INCLUDE
       });
     } else {
       const fromNumber = String(req.body?.From || '').replace(/\D/g, '');
@@ -1394,7 +1696,7 @@ const handleTwilioWebhook = async (req) => {
             }
           },
           orderBy: { createdAt: 'desc' },
-          include: includeOptions
+          include: APPROVAL_DECISION_INCLUDE
         });
       }
     }
@@ -1415,214 +1717,26 @@ const handleTwilioWebhook = async (req) => {
       };
     }
 
-    const approvalStatus = await resolveRequiredStatus(tx, STATUS_MODULE_CODES.APPROVAL_STATUS, [decision], `${decision.toLowerCase()} approval`);
-    const serviceStatusId = decision === 'REJECTED'
-      ? await resolveRequiredStatusId(tx, STATUS_MODULE_CODES.JOB_CARD_SERVICE, ['REJECTED'], 'Rejected job card service')
-      : null;
-    const now = new Date();
-
-    await tx.jobCardApproval.update({
-      where: { id: approval.id },
-      data: {
-        statusId: approvalStatus.id,
-        customerResponse: responseText || String(req.body?.Body || '').trim(),
-        respondedAt: now,
-        modifiedById: null
-      }
+    const decisionResult = await applyApprovalDecision(tx, approval, decision, {
+      responseText: responseText || String(req.body?.Body || '').trim(),
+      performedByUserId: null,
+      auditComment: `Additional work ${decision.toLowerCase()} by customer via WhatsApp`,
+      incomingMediaUrl,
+      customerDisplayText: displayText || (decision === 'APPROVED' ? 'Accept' : 'Reject'),
+      customerProfileName: req.body?.ProfileName || 'Customer',
+      includeCustomerChatMessage: true
     });
 
-    const department = approval.services.length > 0 ? getServiceDepartment(approval.services[0]) : null;
-    // Prefer an active (not yet completed) assignment for the department.
-    // If the mechanic already completed their work before the customer approved,
-    // fall back to the most recent completed assignment so the same mechanic
-    // is still assigned to the additional work.
-    const departmentAssignments = department
-      ? approval.jobCard.workAssignments.filter(
-        (wa) => getServiceDepartment(wa.jobCardService) === department
-      )
-      : [];
-    const activeAssignment =
-      departmentAssignments.find((wa) => !wa.completedAt) ||
-      departmentAssignments[0] ||
-      null;
-
-    const actualServiceStatusId = serviceStatusId || (
-      (decision === 'APPROVED' && activeAssignment)
-        ? activeAssignment.jobCardService.serviceStatusId
-        : undefined
-    );
-
-    await tx.jobCardService.updateMany({
-      where: {
-        approvalId: approval.id
-      },
-      data: {
-        approvalStatusId: approvalStatus.id,
-        ...(actualServiceStatusId ? { serviceStatusId: actualServiceStatusId } : {}),
-        modifiedById: null
-      }
-    });
-
-    if (decision === 'APPROVED' && activeAssignment) {
-      for (const service of approval.services) {
-        await tx.workAssignment.create({
-          data: {
-            locationId: approval.jobCard.locationId,
-            jobCardId: approval.jobCard.id,
-            jobCardServiceId: service.id,
-            statusId: activeAssignment.statusId,
-            assignedUserId: activeAssignment.assignedUserId,
-            bayId: activeAssignment.bayId,
-            assignedById: null,
-            createdById: null,
-            assignedAt: new Date(),
-            ...(activeAssignment.startedAt ? { startedAt: new Date() } : {})
-          }
-        });
-      }
-    }
-
-    const activeServices = await tx.jobCardService.findMany({
-      where: {
-        jobCardId: approval.jobCardId,
-        OR: [
-          { approvalStatusId: null },
-          { approvalStatus: { statusCode: { not: 'REJECTED' } } }
-        ]
-      },
-      select: { basePrice: true, price: true, quantity: true }
-    });
-
-    const approvalPricingProfile = await resolveCustomerPricing(tx, approval.jobCard.customerId, approval.jobCard.locationId);
-    const billingSummary = calculateAuthoritativeBilling({
-      services: activeServices.map((s) => ({
-        basePrice: Number(s.basePrice ?? s.price ?? 0),
-        price: Number(s.price ?? 0),
-        quantity: s.quantity || 1,
-        isExcludedFromBill: false
-      })),
-      pricingProfile: approvalPricingProfile,
-      taxRate: approval.jobCard.taxRate !== null && approval.jobCard.taxRate !== undefined
-        ? Number(approval.jobCard.taxRate)
-        : approvalPricingProfile.defaultTaxRate,
-      allowAdminOverrides: false
-    });
-
-    await tx.jobCard.update({
-      where: { id: approval.jobCardId },
-      data: {
-        approvalStatusId: approvalStatus.id,
-        serviceSubtotal: billingSummary.serviceSubtotal,
-        taxRate: billingSummary.taxRate,
-        taxAmount: billingSummary.taxAmount,
-        discountType: billingSummary.discountType,
-        discountValue: billingSummary.discountValue,
-        discountAmount: billingSummary.discountAmount,
-        finalAmount: billingSummary.finalAmount,
-        totalEstimate: billingSummary.finalAmount,
-        customerCategoryCode: billingSummary.customerCategoryCode,
-        priceMultiplier: billingSummary.priceMultiplier,
-        appliedPricingSource: billingSummary.appliedPricingSource
-      }
-    });
-
-    await refreshJobCardStatus(tx, approval.jobCardId, null);
-
-    const updatedApproval = await tx.jobCardApproval.findUnique({
-      where: { id: approval.id },
-      include: {
-        status: true,
-        services: {
-          include: {
-            serviceItem: {
-              include: {
-                category: true
-              }
-            },
-            approvalStatus: true,
-            serviceStatus: true
-          }
-        }
-      }
-    });
-
-    await createAuditLog(tx, {
-      moduleCode: 'additional-work',
-      moduleName: 'Additional Work',
-      tableName: 'job_card_approvals',
-      recordId: approval.id,
-      actionType: decision === 'APPROVED' ? 'APPROVE' : 'REJECT',
-      performedByUserId: approval.createdById || approval.jobCard?.createdById || 1,
-      recordName: `${approval.jobCard?.jobCardNo || ''} - ${approval.approvalCode}`,
-      comments: `Additional work ${decision.toLowerCase()} by customer via WhatsApp`,
-      locationId: approval.jobCard?.locationId || null,
-      details: [
-        {
-          fieldName: 'status',
-          oldValue: 'PENDING',
-          newValue: decision,
-          dataType: 'string'
-        },
-        {
-          fieldName: 'customerResponse',
-          oldValue: null,
-          newValue: responseText || String(req.body?.Body || '').trim(),
-          dataType: 'string'
-        },
-        {
-          fieldName: 'finalAmount',
-          oldValue: approval.jobCard?.finalAmount,
-          newValue: finalAmount,
-          dataType: 'number'
-        }
-      ]
-    });
-
-    const actionText = decision === 'APPROVED' ? 'approved' : 'declined';
-
-    try {
-      await chatService.addMessageToChat({
-        jobCardId: approval.jobCardId,
-        customerId: approval.jobCard.customerId,
-        customerMobile: approval.jobCard.customer?.mobileNo,
-        senderType: 'CUSTOMER',
-        senderName: req.body?.ProfileName || 'Customer',
-        text: displayText || (decision === 'APPROVED' ? 'Accept' : 'Reject'),
-        mediaUrl: incomingMediaUrl
-      });
-      await chatService.addMessageToChat({
-        jobCardId: approval.jobCardId,
-        customerId: approval.jobCard.customerId,
-        customerMobile: approval.jobCard.customer?.mobileNo,
-        senderType: 'SYSTEM',
-        senderName: 'Susee System',
-        text: `Additional work estimate was ${actionText}.`
-      });
-    } catch (chatErr) {
-      console.warn('[Chat] Failed to sync approval to chat history:', chatErr.message);
-    }
-
-    socketEventPayload = {
-      jobCardId: approval.jobCardId,
-      locationId: approval.jobCard?.locationId || null,
-      decision
-    };
+    socketEventPayload = decisionResult.socketEventPayload;
 
     return {
-      approval: toApprovalResource(updatedApproval),
+      approval: toApprovalResource(decisionResult.updatedApproval),
       alreadyResponded: false,
-      replyText: `Thank you! Your response has been recorded. Additional work for Job Card #${approval.jobCard?.jobCardNo || ''} has been ${actionText}.`
+      replyText: `Thank you! Your response has been recorded. Additional work for Job Card #${approval.jobCard?.jobCardNo || ''} has been ${decisionResult.actionText}.`
     };
   }, { maxWait: 20000, timeout: 50000 });
 
-  if (socketEventPayload) {
-    const io = getSocket();
-    if (io) {
-      io.emit('additional-work-updated', socketEventPayload);
-      io.emit('jobCardQueueUpdate', { locationId: socketEventPayload.locationId });
-      io.emit('jobCardStatusChanged', { jobCardId: socketEventPayload.jobCardId });
-    }
-  }
+  emitApprovalUpdateEvents(socketEventPayload);
 
   return txResult;
 };
@@ -1631,5 +1745,6 @@ module.exports = {
   getContext,
   createRequest,
   listRequests,
+  respondToApprovalByAdmin,
   handleTwilioWebhook
 };
