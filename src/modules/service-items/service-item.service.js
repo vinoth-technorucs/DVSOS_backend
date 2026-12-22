@@ -3,6 +3,12 @@ const { generateSlug, generateUniqueSlug } = require('../../common/utils/slug.ut
 const prisma = require('../../config/db');
 const { createAuditLog, buildChangeDetails } = require('../../common/utils/audit.util');
 const { parsePositiveInt, parseLimit } = require('../../common/utils/pagination.util');
+const {
+  isAdminUser,
+  resolveCustomerPricing,
+  applyMultiplierToPrice,
+  sanitizePricingMetaForRole
+} = require('../../common/utils/customerPricing.util');
 
 // Removed VIEW_ACTIVE_ONLY_ROLES per user request
 
@@ -34,25 +40,75 @@ const parseOptionalPositiveInt = (value) => {
 
 
 
-const toServiceItemResource = (serviceItem) => ({
-  id: serviceItem.id,
-  categoryId: serviceItem.categoryId,
-  name: serviceItem.name,
-  slug: serviceItem.slug,
-  description: serviceItem.description,
-  basePrice: Number(serviceItem.defaultPrice),
-  estimatedMinutes: serviceItem.estimatedMinutes,
-  isActive: serviceItem.isActive,
-  createdAt: serviceItem.createdAt,
-  updatedAt: serviceItem.updatedAt,
-  category: serviceItem.category
-    ? {
-      id: serviceItem.category.id,
-      name: serviceItem.category.name,
-      slug: serviceItem.category.slug
+const toServiceItemResource = (serviceItem, pricingProfile = null, isAdmin = false) => {
+  const catalogPrice = Number(serviceItem.defaultPrice);
+  const adjustedPrice = pricingProfile
+    ? applyMultiplierToPrice(catalogPrice, pricingProfile.priceMultiplier)
+    : catalogPrice;
+
+  return {
+    id: serviceItem.id,
+    categoryId: serviceItem.categoryId,
+    name: serviceItem.name,
+    slug: serviceItem.slug,
+    description: serviceItem.description,
+    basePrice: adjustedPrice,
+    ...(isAdmin && pricingProfile ? {
+      catalogPrice,
+      priceMultiplier: pricingProfile.priceMultiplier
+    } : {}),
+    estimatedMinutes: serviceItem.estimatedMinutes,
+    isActive: serviceItem.isActive,
+    createdAt: serviceItem.createdAt,
+    updatedAt: serviceItem.updatedAt,
+    category: serviceItem.category
+      ? {
+        id: serviceItem.category.id,
+        name: serviceItem.category.name,
+        slug: serviceItem.category.slug
+      }
+      : null
+  };
+};
+
+const resolvePricingContextForQuery = async (query = {}, user = null) => {
+  let customerId = parseOptionalPositiveInt(query.customerId);
+  let locationId = user?.locationId ? Number(user.locationId) : null;
+
+  if (!customerId && query.gateEntryId) {
+    const gateEntryId = parseOptionalPositiveInt(query.gateEntryId);
+    if (gateEntryId) {
+      const entry = await prisma.gateEntry.findUnique({
+        where: { id: gateEntryId },
+        select: { customerId: true, locationId: true }
+      });
+      if (entry) {
+        customerId = entry.customerId;
+        locationId = entry.locationId || locationId;
+      }
     }
-    : null
-});
+  }
+
+  if (!customerId && query.jobCardId) {
+    const jobCardId = parseOptionalPositiveInt(query.jobCardId);
+    if (jobCardId) {
+      const jc = await prisma.jobCard.findUnique({
+        where: { id: jobCardId },
+        select: { customerId: true, locationId: true }
+      });
+      if (jc) {
+        customerId = jc.customerId;
+        locationId = jc.locationId || locationId;
+      }
+    }
+  }
+
+  if (!customerId) {
+    return null;
+  }
+
+  return resolveCustomerPricing(prisma, customerId, locationId);
+};
 
 const ensureServiceItemExists = async (id, options = {}) => {
   const serviceItem = await serviceItemRepository.findServiceItemById(id, options);
@@ -220,22 +276,43 @@ const listServiceItems = async (query, user, options = {}) => {
   const categoryId = parseOptionalPositiveInt(query.categoryId);
   const isActive = forceActive ? true : parseBooleanFilter(query.isActive);
 
-  const { serviceItems, total } = await serviceItemRepository.listServiceItems({
-    page,
-    limit,
-    search,
-    categoryId,
-    isActive,
-    onlyActiveCategory
-  });
+  const [result, pricingProfile] = await Promise.all([
+    serviceItemRepository.listServiceItems({
+      page,
+      limit,
+      search,
+      categoryId,
+      isActive,
+      onlyActiveCategory
+    }),
+    resolvePricingContextForQuery(query, user)
+  ]);
+
+  const admin = isAdminUser(user);
+  const { serviceItems, total } = result;
 
   return {
-    serviceItems: serviceItems.map(toServiceItemResource),
+    serviceItems: serviceItems.map((item) => toServiceItemResource(item, pricingProfile, admin)),
     meta: {
       page,
       limit,
       total,
-      totalPages: Math.ceil(total / limit)
+      totalPages: Math.ceil(total / limit),
+      ...(pricingProfile ? {
+        pricing: {
+          ...sanitizePricingMetaForRole({
+            customerCategory: pricingProfile.customerCategory,
+            customerCategoryLabel: pricingProfile.displayName,
+            priceMultiplier: pricingProfile.priceMultiplier,
+            discountType: pricingProfile.discountType,
+            discountValue: pricingProfile.discountValue,
+            discountReason: pricingProfile.discountReason,
+            appliedPricingSource: pricingProfile.appliedPricingSource,
+            isBillingLockedForRole: !admin
+          }, user),
+          defaultTaxRate: pricingProfile.defaultTaxRate
+        }
+      } : {})
     }
   };
 };

@@ -11,10 +11,8 @@ const MENU_SEED_DATA = [
   {
     module: 'crm-team',
     menus: [
-      { name: 'CRM Dashboard', path: '/crm-dashboard', icon: 'LayoutDashboard' },
+      { name: 'Advisor Dashboard', path: '/crm-dashboard', icon: 'LayoutDashboard' },
       { name: 'Job Cards', path: '/job-cards', icon: 'ClipboardList' },
-      { name: 'Pending Approvals', path: '/approval-followup', icon: 'Clock' },
-      { name: 'Delivery Ready', path: '/delivery-ready', icon: 'Package' },
       { name: 'Customers', path: '/customers', icon: 'Users' },
       { name: 'Vehicles', path: '/vehicles', icon: 'Car' },
       { name: 'Notifications', path: '/notifications', icon: 'Bell' }
@@ -131,7 +129,9 @@ const REMOVED_MENU_PATHS = [
   { module: 'admin', path: '/master-categories' },
   { module: 'admin', path: '/service-centers' },
   { module: 'floor-supervisor', path: '/additional-work' },
-  { module: 'body-shop-supervisor', path: '/body-shop-additional-work' }
+  { module: 'body-shop-supervisor', path: '/body-shop-additional-work' },
+  { module: 'crm-team', path: '/approval-followup' },
+  { module: 'crm-team', path: '/delivery-ready' }
 ];
 
 const seedMenus = async (prisma) => {

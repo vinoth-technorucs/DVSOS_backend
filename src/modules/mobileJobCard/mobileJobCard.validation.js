@@ -182,14 +182,27 @@ const validateCreateJobCardPayload = (req, res, next) => {
     }
   }
 
-  const { customerComplaint, additionalNotes } = req.body || {};
-
-  if (customerComplaint && typeof customerComplaint === 'string' && customerComplaint.length > 200) {
-    return sendValidationError(res, 'customerComplaint must not exceed 200 characters');
+  const { customerComplaint, comments, additionalNotes, odometerKm, includeTax } = req.body || {};
+  const rawOdometer = odometerKm ?? (isPlainObject(vehicleInfo) ? (vehicleInfo.odometerKm ?? vehicleInfo.kilometer) : undefined);
+  if (rawOdometer !== undefined && rawOdometer !== null && rawOdometer !== '') {
+    const kmNum = Number(rawOdometer);
+    if (!Number.isInteger(kmNum) || kmNum < 0) {
+      return sendValidationError(res, 'Kilometer (odometerKm) must be a non-negative integer');
+    }
   }
 
-  if (additionalNotes && typeof additionalNotes === 'string' && additionalNotes.length > 200) {
-    return sendValidationError(res, 'additionalNotes must not exceed 200 characters');
+  const rawIncludeTax = includeTax ?? billingObject.includeTax;
+  if (rawIncludeTax !== undefined && typeof rawIncludeTax !== 'boolean' && !['true', 'false'].includes(String(rawIncludeTax).toLowerCase())) {
+    return sendValidationError(res, 'includeTax must be a boolean');
+  }
+
+  const resolvedComplaint = customerComplaint ?? comments ?? billingObject.customerComplaint;
+  if (resolvedComplaint && typeof resolvedComplaint === 'string' && resolvedComplaint.length > 500) {
+    return sendValidationError(res, 'Comments must not exceed 500 characters');
+  }
+
+  if (additionalNotes && typeof additionalNotes === 'string' && additionalNotes.length > 500) {
+    return sendValidationError(res, 'additionalNotes must not exceed 500 characters');
   }
 
   if (customerInfo && typeof customerInfo.address === 'string' && customerInfo.address.length > 200) {
@@ -267,14 +280,27 @@ const validateUpdateJobCardPayload = (req, res, next) => {
     }
   }
 
-  const { customerComplaint, additionalNotes } = req.body || {};
-
-  if (customerComplaint && typeof customerComplaint === 'string' && customerComplaint.length > 200) {
-    return sendValidationError(res, 'customerComplaint must not exceed 200 characters');
+  const { customerComplaint, comments, additionalNotes, odometerKm, includeTax } = req.body || {};
+  const rawOdometer = odometerKm ?? (isPlainObject(vehicleInfo) ? (vehicleInfo.odometerKm ?? vehicleInfo.kilometer) : undefined);
+  if (rawOdometer !== undefined && rawOdometer !== null && rawOdometer !== '') {
+    const kmNum = Number(rawOdometer);
+    if (!Number.isInteger(kmNum) || kmNum < 0) {
+      return sendValidationError(res, 'Kilometer (odometerKm) must be a non-negative integer');
+    }
   }
 
-  if (additionalNotes && typeof additionalNotes === 'string' && additionalNotes.length > 200) {
-    return sendValidationError(res, 'additionalNotes must not exceed 200 characters');
+  const rawIncludeTax = includeTax ?? billingObject.includeTax;
+  if (rawIncludeTax !== undefined && typeof rawIncludeTax !== 'boolean' && !['true', 'false'].includes(String(rawIncludeTax).toLowerCase())) {
+    return sendValidationError(res, 'includeTax must be a boolean');
+  }
+
+  const resolvedComplaint = customerComplaint ?? comments ?? billingObject.customerComplaint;
+  if (resolvedComplaint && typeof resolvedComplaint === 'string' && resolvedComplaint.length > 500) {
+    return sendValidationError(res, 'Comments must not exceed 500 characters');
+  }
+
+  if (additionalNotes && typeof additionalNotes === 'string' && additionalNotes.length > 500) {
+    return sendValidationError(res, 'additionalNotes must not exceed 500 characters');
   }
 
   if (customerInfo && typeof customerInfo.address === 'string' && customerInfo.address.length > 200) {

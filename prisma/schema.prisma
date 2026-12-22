@@ -662,6 +662,7 @@ model JobCard {
   createdById             Int?                   @map("created_by")
   modifiedById            Int?                   @map("modified_by")
   expectedDeliveryAt      DateTime?              @map("expected_delivery_at")
+  odometerKm              Int?                   @map("odometer_km")
   approvalStatusId        Int?                   @map("approval_status_id")
   currentStatusId         Int?                   @map("current_status_id")
   totalEstimate           Decimal                @default(0) @map("total_estimate") @db.Decimal(10, 2)

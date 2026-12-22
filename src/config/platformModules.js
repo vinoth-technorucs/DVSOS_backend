@@ -5,7 +5,9 @@ module.exports = {
     'managing-director',
     'floor-supervisor',
     'body-shop-supervisor',
-    'cashier'
+    'cashier',
+    'crm-team',
+    'advisor'
   ],
   mobile: [
     'gate-security',

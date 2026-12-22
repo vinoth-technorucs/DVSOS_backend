@@ -459,16 +459,19 @@ const previewJobCardPricing = async (payload, user) => {
     };
   });
 
+  const includeTax = payload.includeTax !== false;
   const computed = calculateAuthoritativeBilling({
     services: normalizedServices,
     pricingProfile: profile,
-    taxRate: profile.defaultTaxRate,
+    taxRate: includeTax ? profile.defaultTaxRate : 0,
     adminOverrides: admin ? (payload.adminOverrides || null) : null,
     allowAdminOverrides: admin
   });
 
   return {
     isSnapshotLocked: false,
+    includeTax,
+    defaultTaxRate: profile.defaultTaxRate,
     services: computed.services.map((s) => ({
       jobCardServiceId: s.jobCardServiceId,
       serviceItemId: s.serviceItemId,

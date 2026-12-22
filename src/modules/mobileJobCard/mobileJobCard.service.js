@@ -14,9 +14,12 @@ const { getServiceDepartment, normalizeDepartment } = require('../../common/util
 const { calculateBillingSummary, toOptionalNonNegativeNumber } = require('../../common/utils/billing.util');
 const {
   isAdminUser,
+  getDefaultTaxRate,
   resolveCustomerPricing,
-  calculateAuthoritativeBilling
+  calculateAuthoritativeBilling,
+  sanitizePricingMetaForRole
 } = require('../../common/utils/customerPricing.util');
+const { getCustomerCategoryLabel, normalizeCustomerCategory } = require('../../common/constants/customerCategory.constants');
 const { assertMechanicHasCapacity } = require('../../common/utils/mechanicWorkload.util');
 const jobCardService = require('../jobCards/jobCard.service');
 const { updateAssignedAdvisorOnJobCard, notifyJobCardCreated } = require('../advisorAssignment/advisorAssignment.service');
@@ -548,7 +551,9 @@ const pendingQueueSelect = {
       mobileNo: true,
       alternateMobileNo: true,
       emailId: true,
-      address: true
+      address: true,
+      customerCategory: true,
+      categoryNotes: true
     }
   },
   vehicle: {
@@ -598,66 +603,82 @@ const getElapsedMinutes = (date) => {
   return Math.max(0, Math.floor((Date.now() - new Date(date).getTime()) / 60000));
 };
 
-const toQueueEntryResponse = (entry) => ({
-  id: entry.id,
-  gateEntryId: entry.id,
-  gateEntryNo: entry.gateEntryNo,
-  entryType: String(entry.entryType || '').toLowerCase(),
-  entryTime: entry.entryTime,
-  waitingMinutes: getElapsedMinutes(entry.entryTime),
-  assignedAdvisorId: entry.assignedAdvisorId || null,
-  assignedAdvisor: entry.assignedAdvisor
-    ? {
-      id: entry.assignedAdvisor.id,
-      fullName: entry.assignedAdvisor.fullName,
-      email: entry.assignedAdvisor.emailId,
-      mobile: entry.assignedAdvisor.mobileNo
-    }
-    : null,
-  customer: entry.customer
-    ? {
-      id: entry.customer.id,
-      name: entry.customer.fullName,
-      mobileNo: entry.customer.mobileNo,
-      alternateMobileNo: entry.customer.alternateMobileNo,
-      emailId: entry.customer.emailId,
-      address: entry.customer.address
-    }
-    : null,
-  vehicle: entry.vehicle
-    ? {
-      id: entry.vehicle.id,
-      registrationNumber: entry.vehicle.registrationNo,
-      model: entry.vehicle.model,
-      brand: toBrandResponse(entry.vehicle.brand),
-      variant: entry.vehicle.variant,
-      fuelType: entry.vehicle.fuelType,
-      color: entry.vehicle.vehicleColor,
-      chassisNo: entry.vehicle.chassisNo,
-      engineNo: entry.vehicle.engineNo
-    }
-    : null,
-  location: entry.location
-    ? {
-      id: entry.location.id,
-      locationCode: entry.location.locationCode,
-      locationName: entry.location.locationName,
-      taxRate: Number(entry.location.serviceCenter?.tax) || 0
-    }
-    : null,
-  canCreateJobCard: !entry.jobCards || entry.jobCards.length === 0
-});
+const toQueueEntryResponse = (entry, taxRateByLocation = new Map()) => {
+  const categoryCode = normalizeCustomerCategory(entry.customer?.customerCategory);
+  const resolvedTaxRate = entry.location?.id && taxRateByLocation.has(entry.location.id)
+    ? taxRateByLocation.get(entry.location.id)
+    : (Number(entry.location?.serviceCenter?.tax) || 0);
+
+  return {
+    id: entry.id,
+    gateEntryId: entry.id,
+    gateEntryNo: entry.gateEntryNo,
+    entryType: String(entry.entryType || '').toLowerCase(),
+    entryTime: entry.entryTime,
+    waitingMinutes: getElapsedMinutes(entry.entryTime),
+    assignedAdvisorId: entry.assignedAdvisorId || null,
+    assignedAdvisor: entry.assignedAdvisor
+      ? {
+        id: entry.assignedAdvisor.id,
+        fullName: entry.assignedAdvisor.fullName,
+        email: entry.assignedAdvisor.emailId,
+        mobile: entry.assignedAdvisor.mobileNo
+      }
+      : null,
+    customer: entry.customer
+      ? {
+        id: entry.customer.id,
+        name: entry.customer.fullName,
+        mobileNo: entry.customer.mobileNo,
+        alternateMobileNo: entry.customer.alternateMobileNo,
+        emailId: entry.customer.emailId,
+        address: entry.customer.address,
+        customerCategory: categoryCode,
+        customerCategoryLabel: getCustomerCategoryLabel(categoryCode),
+        categoryNotes: entry.customer.categoryNotes || null
+      }
+      : null,
+    vehicle: entry.vehicle
+      ? {
+        id: entry.vehicle.id,
+        registrationNumber: entry.vehicle.registrationNo,
+        model: entry.vehicle.model,
+        brand: toBrandResponse(entry.vehicle.brand),
+        variant: entry.vehicle.variant,
+        fuelType: entry.vehicle.fuelType,
+        color: entry.vehicle.vehicleColor,
+        chassisNo: entry.vehicle.chassisNo,
+        engineNo: entry.vehicle.engineNo
+      }
+      : null,
+    location: entry.location
+      ? {
+        id: entry.location.id,
+        locationCode: entry.location.locationCode,
+        locationName: entry.location.locationName,
+        taxRate: resolvedTaxRate
+      }
+      : null,
+    canCreateJobCard: !entry.jobCards || entry.jobCards.length === 0
+  };
+};
 
 const jobCardListSelect = {
   id: true,
   jobCardNo: true,
   gateEntryId: true,
   expectedDeliveryAt: true,
+  odometerKm: true,
   totalEstimate: true,
   serviceSubtotal: true,
   taxRate: true,
   taxAmount: true,
   discountAmount: true,
+  discountType: true,
+  discountValue: true,
+  customerCategoryCode: true,
+  priceMultiplier: true,
+  appliedPricingSource: true,
   finalAmount: true,
   discountReason: true,
   customerComplaint: true,
@@ -706,7 +727,9 @@ const jobCardListSelect = {
       mobileNo: true,
       alternateMobileNo: true,
       emailId: true,
-      address: true
+      address: true,
+      customerCategory: true,
+      categoryNotes: true
     }
   },
   vehicle: {
@@ -892,11 +915,14 @@ const toJobCardListResponse = (jobCard) => {
       }
       : null,
     expectedDeliveryAt: jobCard.expectedDeliveryAt,
+    odometerKm: jobCard.odometerKm ?? null,
     totalEstimate: Number(jobCard.totalEstimate),
     billing: {
       serviceSubtotal: jobCard.serviceSubtotal === null || jobCard.serviceSubtotal === undefined ? null : Number(jobCard.serviceSubtotal),
       taxRate: jobCard.taxRate === null || jobCard.taxRate === undefined ? null : Number(jobCard.taxRate),
       taxAmount: jobCard.taxAmount === null || jobCard.taxAmount === undefined ? null : Number(jobCard.taxAmount),
+      discountType: jobCard.discountType || 'NONE',
+      discountValue: jobCard.discountValue === null || jobCard.discountValue === undefined ? 0 : Number(jobCard.discountValue),
       discountAmount: jobCard.discountAmount === null || jobCard.discountAmount === undefined ? null : Number(jobCard.discountAmount),
       finalAmount: jobCard.finalAmount === null || jobCard.finalAmount === undefined ? null : Number(jobCard.finalAmount),
       discountReason: jobCard.discountReason || null
@@ -914,7 +940,9 @@ const toJobCardListResponse = (jobCard) => {
         mobileNo: jobCard.customer.mobileNo,
         alternateMobileNo: jobCard.customer.alternateMobileNo,
         emailId: jobCard.customer.emailId,
-        address: jobCard.customer.address
+        address: jobCard.customer.address,
+        customerCategory: normalizeCustomerCategory(jobCard.customerCategoryCode || jobCard.customer.customerCategory),
+        customerCategoryLabel: getCustomerCategoryLabel(jobCard.customerCategoryCode || jobCard.customer.customerCategory)
       }
       : null,
     vehicle: jobCard.vehicle
@@ -1053,10 +1081,14 @@ const buildJobCardDetailBilling = (jobCard) => {
     serviceSubtotal,
     taxRate,
     taxAmount,
+    discountType: jobCard.discountType || 'NONE',
+    discountValue: toMoney(jobCard.discountValue, 0),
     discountAmount,
     finalAmount,
     grandTotalEstimate: finalAmount,
-    discountReason: jobCard.discountReason || null
+    discountReason: jobCard.discountReason || null,
+    customerCategory: normalizeCustomerCategory(jobCard.customerCategoryCode || jobCard.customer?.customerCategory),
+    customerCategoryLabel: getCustomerCategoryLabel(jobCard.customerCategoryCode || jobCard.customer?.customerCategory)
   };
 };
 
@@ -1543,8 +1575,14 @@ const pendingQueue = async (query, user) => {
     prisma.jobCard.count({ where: activeWhere })
   ]);
 
+  const uniqueLocationIds = Array.from(new Set(entries.map((e) => e.location?.id).filter(Boolean)));
+  const taxRateEntries = await Promise.all(
+    uniqueLocationIds.map(async (locId) => [locId, await getDefaultTaxRate(prisma, locId)])
+  );
+  const taxRateByLocation = new Map(taxRateEntries);
+
   return {
-    entries: entries.map(toQueueEntryResponse),
+    entries: entries.map((entry) => toQueueEntryResponse(entry, taxRateByLocation)),
     summary: {
       totalQueue: waitingCount + activeCount,
       waiting: waitingCount,
@@ -1580,9 +1618,14 @@ const queueDetail = async (id, user) => {
     throw createHttpError(404, 'Gate entry not found');
   }
 
+  const taxRateByLocation = new Map();
+  if (gateEntry.location?.id) {
+    taxRateByLocation.set(gateEntry.location.id, await getDefaultTaxRate(prisma, gateEntry.location.id));
+  }
+
   return {
     entry: {
-      ...toQueueEntryResponse(gateEntry),
+      ...toQueueEntryResponse(gateEntry, taxRateByLocation),
       remarks: gateEntry.remarks || null
     }
   };
@@ -1915,6 +1958,8 @@ const createFromGateEntry = async (payload, user, files = []) => {
 
   const admin = isAdminUser(user);
   const pricingProfile = await resolveCustomerPricing(prisma, gateEntry.customerId, gateEntry.locationId);
+  const rawIncludeTax = getPayloadField(payload, 'includeTax');
+  const includeTax = !(rawIncludeTax === false || String(rawIncludeTax || '').toLowerCase() === 'false');
   const billingSummary = calculateAuthoritativeBilling({
     services: resolvedServiceItems.map((item) => {
       const matchedDb = serviceItemMap.get(item.serviceItemId);
@@ -1927,7 +1972,7 @@ const createFromGateEntry = async (payload, user, files = []) => {
       };
     }),
     pricingProfile,
-    taxRate: pricingProfile.defaultTaxRate,
+    taxRate: includeTax ? pricingProfile.defaultTaxRate : 0,
     adminOverrides: admin ? extractBillingInput(payload) : null,
     allowAdminOverrides: admin
   });
@@ -2056,7 +2101,11 @@ const createFromGateEntry = async (payload, user, files = []) => {
     const jobCardNo = await generateJobCardNo(tx);
     const jobCardSlug = await createUniqueSlug(tx, 'jobCard', jobCardNo);
     const additionalNotes = buildAdditionalNotes(payload);
-    const customerComplaint = toTrimmedString(getPayloadField(payload, 'customerComplaint'));
+    const customerComplaint = toTrimmedString(getPayloadField(payload, 'customerComplaint', 'comments'));
+    const rawOdometerKm = payload.odometerKm ?? payload.kilometer ?? payload.vehicleInfo?.odometerKm ?? payload.vehicleInfo?.kilometer;
+    const odometerKm = rawOdometerKm !== undefined && rawOdometerKm !== null && rawOdometerKm !== ''
+      ? Math.max(0, parseInt(rawOdometerKm, 10))
+      : null;
     const customerApprovalResponse = toTrimmedString(getPayloadField(payload, 'customer_approval', 'customerApproval'));
 
     const jobCard = await tx.jobCard.create({
@@ -2068,6 +2117,7 @@ const createFromGateEntry = async (payload, user, files = []) => {
         customerId: gateEntry.customerId,
         vehicleId: gateEntry.vehicleId,
         expectedDeliveryAt,
+        odometerKm: Number.isInteger(odometerKm) ? odometerKm : null,
         currentStatusId,
         approvalStatusId,
         totalEstimate: billingSummary.finalAmount,

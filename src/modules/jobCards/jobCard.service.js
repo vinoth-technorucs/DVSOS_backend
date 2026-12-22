@@ -1895,9 +1895,17 @@ const updateJobCard = async (id, payload, user) => {
   const vehicleChassisNo = toTrimmedString(payload.vehicleInfo?.chassisNo);
   const vehicleEngineNo = toTrimmedString(payload.vehicleInfo?.engineNo);
   const vehicleBrandId = payload.vehicleInfo?.brandId ? Number(payload.vehicleInfo.brandId) : undefined;
-  const notes = toTrimmedString(payload.notes || payload.customerComplaint);
+  const notes = toTrimmedString(payload.notes || payload.customerComplaint || payload.comments);
   const additionalNotes = toTrimmedString(payload.additionalNotes);
   const expectedDeliveryAt = parseExpectedDeliveryAt(payload.deliveryDate || payload.expectedDeliveryAt);
+  const rawOdometerKm = payload.odometerKm ?? payload.kilometer ?? payload.vehicleInfo?.odometerKm ?? payload.vehicleInfo?.kilometer;
+  const odometerKm = rawOdometerKm !== undefined && rawOdometerKm !== null && rawOdometerKm !== ''
+    ? Math.max(0, parseInt(rawOdometerKm, 10))
+    : undefined;
+  const rawIncludeTax = payload.includeTax ?? (payload.billing && payload.billing.includeTax);
+  const includeTax = rawIncludeTax === undefined
+    ? undefined
+    : !(rawIncludeTax === false || String(rawIncludeTax).toLowerCase() === 'false');
   const customerApprovalDecision = normalizeCustomerApprovalDecision(payload);
   const admin = isAdminUser(user);
   const customerPricingProfile = await resolveCustomerPricing(prisma, existingJobCard.customerId, existingJobCard.locationId);
@@ -2281,7 +2289,7 @@ const updateJobCard = async (id, payload, user) => {
           isExcludedFromBill: false
         })),
         pricingProfile: customerPricingProfile,
-        taxRate: customerPricingProfile.defaultTaxRate,
+        taxRate: includeTax === false ? 0 : customerPricingProfile.defaultTaxRate,
         adminOverrides,
         allowAdminOverrides: admin
       })
@@ -2291,6 +2299,7 @@ const updateJobCard = async (id, payload, user) => {
       where: { id: jobCardId },
       data: {
         ...(expectedDeliveryAt !== undefined ? { expectedDeliveryAt } : {}),
+        ...(odometerKm !== undefined && Number.isInteger(odometerKm) ? { odometerKm } : {}),
         ...(notes !== undefined ? { customerComplaint: notes } : {}),
         ...(additionalNotes !== undefined ? { additionalNotes } : {}),
         ...(approvalStatus ? { approvalStatusId: approvalStatus.id } : {}),

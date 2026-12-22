@@ -177,6 +177,10 @@ const validatePreviewPayload = (req, res, next) => {
     return sendValidationError(res, 'serviceItems must be an array');
   }
 
+  if (body.includeTax !== undefined && typeof body.includeTax !== 'boolean') {
+    return sendValidationError(res, 'includeTax must be a boolean');
+  }
+
   return next();
 };
 
