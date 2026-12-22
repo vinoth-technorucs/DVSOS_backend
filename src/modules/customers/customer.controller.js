@@ -23,7 +23,7 @@ const getCustomers = async (req, res, next) => {
 const getCustomer = async (req, res, next) => {
   try {
     const identifier = req.params.id;
-    const customer = await customerService.getCustomerById(identifier);
+    const customer = await customerService.getCustomerById(identifier, req.user);
 
     return apiResponse(res, {
       statusCode: 200,
@@ -39,8 +39,7 @@ const getCustomer = async (req, res, next) => {
 const updateCustomer = async (req, res, next) => {
   try {
     const identifier = req.params.id;
-    const modifiedBy = req.user.userId;
-    const updatedCustomer = await customerService.updateCustomer(identifier, req.body, modifiedBy);
+    const updatedCustomer = await customerService.updateCustomer(identifier, req.body, req.user);
 
     return apiResponse(res, {
       statusCode: 200,

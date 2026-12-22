@@ -6,6 +6,29 @@ const createBillingError = (statusCode, message) => {
 
 const roundCurrency = (value) => Number((Number(value) || 0).toFixed(2));
 
+const computeDiscountAmount = (subtotal, discountType = 'NONE', discountValue = 0, maxDiscountAmount = null) => {
+  const safeSubtotal = Math.max(0, roundCurrency(subtotal));
+  const type = String(discountType || 'NONE').trim().toUpperCase();
+  const value = Math.max(0, Number(discountValue) || 0);
+
+  if (type === 'NONE' || value <= 0 || safeSubtotal <= 0) {
+    return 0;
+  }
+
+  let rawDiscount = 0;
+  if (type === 'PERCENTAGE') {
+    rawDiscount = (safeSubtotal * value) / 100;
+    const cap = maxDiscountAmount !== null && maxDiscountAmount !== undefined ? Number(maxDiscountAmount) : null;
+    if (cap !== null && Number.isFinite(cap) && cap >= 0) {
+      rawDiscount = Math.min(rawDiscount, cap);
+    }
+  } else if (type === 'FIXED') {
+    rawDiscount = value;
+  }
+
+  return roundCurrency(Math.min(safeSubtotal, Math.max(0, rawDiscount)));
+};
+
 const toOptionalNonNegativeNumber = (value, fieldName = 'Value') => {
   if (value === undefined || value === null || value === '') {
     return undefined;
@@ -65,6 +88,7 @@ const calculateBillingSummary = (billingInput = {}, computedSubtotal = 0, defaul
 
 module.exports = {
   roundCurrency,
+  computeDiscountAmount,
   toOptionalNonNegativeNumber,
   calculateBillingSummary
 };

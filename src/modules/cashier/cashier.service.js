@@ -1,5 +1,6 @@
 const cashierRepository = require('./cashier.repository');
 const { resolveOrEnsureStatus } = require('../../common/utils/status.util');
+const { getCustomerCategoryLabel, normalizeCustomerCategory } = require('../../common/constants/customerCategory.constants');
 const { STATUS_MODULE_CODES } = require('../../common/constants/status.constants');
 const { getSocket } = require('../../config/socket');
 const prisma = require('../../config/db');
@@ -132,14 +133,19 @@ const formatJobCard = (jobCard) => {
     },
     customer: {
       fullName: jobCard.customer?.fullName || '',
-      mobileNo: jobCard.customer?.mobileNo || ''
+      mobileNo: jobCard.customer?.mobileNo || '',
+      customerCategory: normalizeCustomerCategory(jobCard.customerCategoryCode || jobCard.customer?.customerCategory),
+      customerCategoryLabel: getCustomerCategoryLabel(jobCard.customerCategoryCode || jobCard.customer?.customerCategory)
     },
     currentStatus: jobCard.currentStatus?.statusCode || null,
     totalEstimate: Number(jobCard.totalEstimate || 0),
     serviceSubtotal,
     taxRate,
     taxAmount,
+    discountType: jobCard.discountType || 'NONE',
+    discountValue: Number(jobCard.discountValue || 0),
     discountAmount,
+    discountReason: jobCard.discountReason || null,
     finalAmount,
     paymentMode: jobCard.paymentMode || null,
     paidAmount: jobCard.paidAmount ? Number(jobCard.paidAmount) : null,

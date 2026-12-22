@@ -1,3 +1,5 @@
+const { isAdminUser } = require('../../common/utils/customerPricing.util');
+const { getCustomerCategoryLabel, normalizeCustomerCategory, VALID_CUSTOMER_CATEGORIES } = require('../../common/constants/customerCategory.constants');
 const customerRepository = require('./customer.repository');
 const prisma = require('../../config/db');
 const { createAuditLog, buildChangeDetails } = require('../../common/utils/audit.util');
@@ -30,19 +32,26 @@ const listCustomers = async (query) => {
   if (query.status === 'inactive') isActive = false;
 
   const locationId = query.locationId ? parseInt(query.locationId, 10) : undefined;
+  const category = query.category && VALID_CUSTOMER_CATEGORIES.includes(String(query.category).toUpperCase())
+    ? String(query.category).toUpperCase()
+    : undefined;
 
   const { customers, total } = await customerRepository.listCustomers({
     page,
     limit,
     search,
     isActive,
-    locationId
+    locationId,
+    category
   });
 
   const mappedCustomers = customers.map(c => {
     const { _count, ...rest } = c;
+    const categoryCode = normalizeCustomerCategory(rest.customerCategory);
     return {
       ...rest,
+      customerCategory: categoryCode,
+      customerCategoryLabel: getCustomerCategoryLabel(categoryCode),
       visits: _count?.jobCards || 0
     };
   });
@@ -58,13 +67,40 @@ const listCustomers = async (query) => {
   };
 };
 
-const getCustomerById = async (id) => {
+const getCustomerById = async (id, user = null) => {
   const customer = await resolveCustomerByIdentifier(id);
-  return customer;
+  const categoryCode = normalizeCustomerCategory(customer.customerCategory);
+  const admin = isAdminUser(user);
+  const override = customer.discountOverride;
+
+  return {
+    ...customer,
+    customerCategory: categoryCode,
+    customerCategoryLabel: getCustomerCategoryLabel(categoryCode),
+    discountOverride: override
+      ? {
+        id: override.id,
+        discountType: override.discountType,
+        discountValue: Number(override.discountValue || 0),
+        maxDiscountAmount: override.maxDiscountAmount !== null && override.maxDiscountAmount !== undefined ? Number(override.maxDiscountAmount) : null,
+        ...(admin ? { priceMultiplier: override.priceMultiplier !== null && override.priceMultiplier !== undefined ? Number(override.priceMultiplier) : null } : {}),
+        reason: override.reason || null,
+        isActive: override.isActive
+      }
+      : null
+  };
 };
 
-const updateCustomer = async (id, payload, modifiedBy) => {
+const updateCustomer = async (id, payload, userOrId) => {
+  const user = typeof userOrId === 'object' && userOrId !== null ? userOrId : { userId: userOrId };
+  const modifiedBy = user.userId;
+  const admin = isAdminUser(user);
   const customer = await resolveCustomerByIdentifier(id);
+
+  const hasCategoryPayload = payload.customerCategory !== undefined || payload.categoryNotes !== undefined;
+  if (hasCategoryPayload && !admin) {
+    throw createHttpError(403, 'Only Admin can update customer category or category notes');
+  }
 
   if (payload.emailId) {
     const existingEmail = await customerRepository.findCustomerByEmail(payload.emailId, customer.id);
@@ -91,6 +127,18 @@ const updateCustomer = async (id, payload, modifiedBy) => {
 
   if (payload.locationId) {
     dataToUpdate.locationId = parseInt(payload.locationId, 10);
+  }
+
+  if (admin && payload.customerCategory !== undefined) {
+    const normalized = String(payload.customerCategory).trim().toUpperCase();
+    if (!VALID_CUSTOMER_CATEGORIES.includes(normalized)) {
+      throw createHttpError(400, `customerCategory must be one of: ${VALID_CUSTOMER_CATEGORIES.join(', ')}`);
+    }
+    dataToUpdate.customerCategory = normalized;
+  }
+
+  if (admin && payload.categoryNotes !== undefined) {
+    dataToUpdate.categoryNotes = String(payload.categoryNotes || '').trim() || null;
   }
 
   return prisma.$transaction(async (tx) => {

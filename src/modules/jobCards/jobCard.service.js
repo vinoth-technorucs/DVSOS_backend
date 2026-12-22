@@ -7,6 +7,15 @@ const { DEPARTMENT_ORDER, DEPARTMENT_ALIASES, normalizeDepartment, getServiceDep
 const { syncAssignmentPendingStages, skipDepartmentAssignmentPendingStage } = require('../processStageTracking/departmentAssignmentStage.service');
 const { startStage, completeStage } = require('../processStageTracking/processStageTracking.service');
 const { calculateBillingSummary, toOptionalNonNegativeNumber } = require('../../common/utils/billing.util');
+const {
+  isAdminUser,
+  isBillingLockedStatus,
+  resolveCustomerPricing,
+  applyMultiplierToPrice,
+  calculateAuthoritativeBilling,
+  sanitizePricingMetaForRole
+} = require('../../common/utils/customerPricing.util');
+const { getCustomerCategoryLabel, normalizeCustomerCategory } = require('../../common/constants/customerCategory.constants');
 const { assertMechanicHasCapacity } = require('../../common/utils/mechanicWorkload.util');
 const { createStorageProvider } = require('../../providers/storage/storage.provider');
 
@@ -261,6 +270,7 @@ const resolveServiceSelections = async (tx, payloadServices) => {
       jobCardServiceId: selection.jobCardServiceId,
       serviceItemId: serviceItem.id,
       serviceName: serviceItem.name,
+      defaultPrice: Number(serviceItem.defaultPrice),
       price: selection.price !== undefined ? selection.price : Number(serviceItem.defaultPrice),
       quantity: selection.quantity
     };
@@ -1264,7 +1274,7 @@ const listJobCards = async (query, user) => {
       orderBy,
       include: {
         customer: {
-          select: { id: true, fullName: true, mobileNo: true }
+          select: { id: true, fullName: true, mobileNo: true, customerCategory: true }
         },
         vehicle: {
           select: {
@@ -1480,7 +1490,7 @@ const listJobCards = async (query, user) => {
 
 const JOB_CARD_INCLUDE = {
   customer: {
-    select: { id: true, fullName: true, mobileNo: true, emailId: true, address: true }
+    select: { id: true, fullName: true, mobileNo: true, emailId: true, address: true, customerCategory: true, categoryNotes: true }
   },
   vehicle: {
     select: {
@@ -1720,6 +1730,27 @@ const getJobCardById = async (id, user) => {
     jobCard.mediaFiles = [];
   }
 
+  const admin = isAdminUser(user);
+  const categoryCode = normalizeCustomerCategory(jobCard.customerCategoryCode || jobCard.customer?.customerCategory);
+  if (jobCard.customer) {
+    jobCard.customer.customerCategory = normalizeCustomerCategory(jobCard.customer.customerCategory);
+    jobCard.customer.customerCategoryLabel = getCustomerCategoryLabel(jobCard.customer.customerCategory);
+  }
+  jobCard.pricingMeta = sanitizePricingMetaForRole({
+    customerCategory: categoryCode,
+    customerCategoryLabel: getCustomerCategoryLabel(categoryCode),
+    priceMultiplier: Number(jobCard.priceMultiplier ?? 1),
+    discountType: jobCard.discountType || 'NONE',
+    discountValue: Number(jobCard.discountValue ?? 0),
+    discountAmount: Number(jobCard.discountAmount ?? 0),
+    discountReason: jobCard.discountReason || null,
+    appliedPricingSource: jobCard.appliedPricingSource || 'CATEGORY_RULE',
+    isBillingLockedForRole: !admin || isBillingLockedStatus(jobCard.currentStatus?.statusCode)
+  }, user);
+  if (!admin && Array.isArray(jobCard.services)) {
+    jobCard.services = jobCard.services.map(({ basePrice, ...rest }) => rest);
+  }
+
   return jobCard;
 };
 
@@ -1868,6 +1899,11 @@ const updateJobCard = async (id, payload, user) => {
   const additionalNotes = toTrimmedString(payload.additionalNotes);
   const expectedDeliveryAt = parseExpectedDeliveryAt(payload.deliveryDate || payload.expectedDeliveryAt);
   const customerApprovalDecision = normalizeCustomerApprovalDecision(payload);
+  const admin = isAdminUser(user);
+  const customerPricingProfile = await resolveCustomerPricing(prisma, existingJobCard.customerId, existingJobCard.locationId);
+  const pricingMultiplier = Number(customerPricingProfile.priceMultiplier ?? 1) || 1;
+  const isLockedBilling = isBillingLockedStatus(existingJobCard.currentStatus?.statusCode);
+
   const selectedServices = await prisma.$transaction(async (tx) => {
     return resolveServiceSelections(tx, payload.serviceItems || payload.services || []);
   });
@@ -1952,12 +1988,19 @@ const updateJobCard = async (id, payload, user) => {
       for (const selectedService of selectedServices) {
         const existingService = (selectedService.jobCardServiceId && existingById.get(selectedService.jobCardServiceId))
           || existingByServiceItemId.get(selectedService.serviceItemId);
+        const basePrice = Number(selectedService.defaultPrice ?? existingService?.basePrice ?? selectedService.price ?? 0);
+        const effectivePrice = isLockedBilling
+          ? Number(existingService?.price ?? selectedService.price ?? basePrice)
+          : (admin && selectedService.price !== undefined && selectedService.price !== null
+            ? Number(selectedService.price)
+            : applyMultiplierToPrice(basePrice, pricingMultiplier));
         if (existingService) {
           await tx.jobCardService.update({
             where: { id: existingService.id },
             data: {
               serviceName: selectedService.serviceName,
-              price: selectedService.price,
+              basePrice,
+              price: effectivePrice,
               quantity: selectedService.quantity,
               modifiedById: user && user.userId ? user.userId : null
             }
@@ -1968,7 +2011,8 @@ const updateJobCard = async (id, payload, user) => {
               jobCardId,
               serviceItemId: selectedService.serviceItemId,
               serviceName: selectedService.serviceName,
-              price: selectedService.price,
+              basePrice,
+              price: effectivePrice,
               quantity: selectedService.quantity,
               serviceStatusId: pendingServiceStatusId,
               isAdditional: false,
@@ -2189,13 +2233,13 @@ const updateJobCard = async (id, payload, user) => {
         ]
       },
       select: {
+        id: true,
+        basePrice: true,
         price: true,
-        quantity: true
+        quantity: true,
+        serviceItem: { select: { defaultPrice: true } }
       }
     });
-    const computedSubtotal = servicesAfterUpdate.reduce((sum, service) => {
-      return sum + (Number(service.price) * service.quantity);
-    }, 0);
     const shouldUpdateFinancials = selectedServices.length > 0 || payload.billing !== undefined || payload.estimatedCost !== undefined;
 
     if (shouldUpdateFinancials && currentJobCardStatusCode === 'PAYMENT_DONE') {
@@ -2203,19 +2247,44 @@ const updateJobCard = async (id, payload, user) => {
     }
 
     const rawBilling = payload.billing && typeof payload.billing === 'object' ? payload.billing : {};
-    const resolvedDiscountInput = rawBilling.discountAmount !== undefined
-      ? rawBilling.discountAmount
-      : (rawBilling.discount !== undefined ? rawBilling.discount : (existingJobCard.discountAmount ?? 0));
-    const billingInput = {
-      taxRate: existingJobCard.taxRate ?? 0,
-      ...rawBilling,
-      discountAmount: resolvedDiscountInput,
-      ...(payload.estimatedCost !== undefined && rawBilling.finalAmount === undefined
-        ? { finalAmount: payload.estimatedCost }
-        : {})
-    };
-    const billingSummary = shouldUpdateFinancials
-      ? calculateBillingSummary(billingInput, computedSubtotal, Number(existingJobCard.taxRate || 0))
+    const adminOverrides = admin
+      ? {
+        ...rawBilling,
+        ...(payload.estimatedCost !== undefined && rawBilling.finalAmount === undefined
+          ? { finalAmount: payload.estimatedCost }
+          : {})
+      }
+      : null;
+
+    if (shouldUpdateFinancials && !isLockedBilling && !admin) {
+      for (const srv of servicesAfterUpdate) {
+        const basePrice = Number(srv.basePrice ?? srv.serviceItem?.defaultPrice ?? srv.price ?? 0);
+        const adjustedPrice = applyMultiplierToPrice(basePrice, pricingMultiplier);
+        if (Number(srv.basePrice) !== basePrice || Number(srv.price) !== adjustedPrice) {
+          await tx.jobCardService.update({
+            where: { id: srv.id },
+            data: { basePrice, price: adjustedPrice }
+          });
+          srv.basePrice = basePrice;
+          srv.price = adjustedPrice;
+        }
+      }
+    }
+
+    const billingSummary = shouldUpdateFinancials && !isLockedBilling
+      ? calculateAuthoritativeBilling({
+        services: servicesAfterUpdate.map((s) => ({
+          id: s.id,
+          basePrice: Number(s.basePrice ?? s.serviceItem?.defaultPrice ?? s.price ?? 0),
+          price: admin ? Number(s.price) : undefined,
+          quantity: s.quantity,
+          isExcludedFromBill: false
+        })),
+        pricingProfile: customerPricingProfile,
+        taxRate: customerPricingProfile.defaultTaxRate,
+        adminOverrides,
+        allowAdminOverrides: admin
+      })
       : null;
 
     await tx.jobCard.update({
@@ -2235,10 +2304,15 @@ const updateJobCard = async (id, payload, user) => {
             serviceSubtotal: billingSummary.serviceSubtotal,
             taxRate: billingSummary.taxRate,
             taxAmount: billingSummary.taxAmount,
+            discountType: billingSummary.discountType,
+            discountValue: billingSummary.discountValue,
             discountAmount: billingSummary.discountAmount,
             finalAmount: billingSummary.finalAmount,
             totalEstimate: billingSummary.finalAmount,
-            ...(billingSummary.discountReason !== undefined ? { discountReason: billingSummary.discountReason } : {})
+            discountReason: billingSummary.discountReason,
+            customerCategoryCode: billingSummary.customerCategoryCode,
+            priceMultiplier: billingSummary.priceMultiplier,
+            appliedPricingSource: billingSummary.appliedPricingSource
           }
           : {}),
         modifiedById: user && user.userId ? user.userId : null
@@ -2316,7 +2390,7 @@ const updateJobCard = async (id, payload, user) => {
       where: { id: jobCardId },
       include: {
         customer: {
-          select: { id: true, fullName: true, mobileNo: true, emailId: true, address: true }
+          select: { id: true, fullName: true, mobileNo: true, emailId: true, address: true, customerCategory: true, categoryNotes: true }
         },
         vehicle: {
           select: {

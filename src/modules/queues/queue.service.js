@@ -371,7 +371,8 @@ const queueJobCardSelect = {
     select: {
       id: true,
       fullName: true,
-      mobileNo: true
+      mobileNo: true,
+      customerCategory: true
     }
   },
   vehicle: {
@@ -489,6 +490,7 @@ const toQueueResponse = (jobCard, department) => {
     vehicleNo: jobCard.vehicle ? jobCard.vehicle.registrationNo : null,
     customerName: jobCard.customer ? jobCard.customer.fullName : null,
     customerMobileNo: jobCard.customer ? jobCard.customer.mobileNo : null,
+    customerCategory: jobCard.customer ? (jobCard.customer.customerCategory || 'NORMAL') : 'NORMAL',
     vehicleModel: jobCard.vehicle ? [jobCard.vehicle.brand && jobCard.vehicle.brand.name, jobCard.vehicle.model].filter(Boolean).join(' ') || null : null,
     category: department,
     services: services.map((service) => ({

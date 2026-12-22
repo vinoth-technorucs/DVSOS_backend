@@ -8,6 +8,12 @@ const { refreshJobCardStatus } = require('../jobCards/jobCard.service');
 const { DEPARTMENT_ORDER, DEPARTMENT_ALIASES, normalizeDepartment } = require('../../common/utils/department.util');
 const { createAuditLog } = require('../../common/utils/audit.util');
 const { calculateBillingSummary, toOptionalNonNegativeNumber } = require('../../common/utils/billing.util');
+const {
+  isAdminUser,
+  resolveCustomerPricing,
+  applyMultiplierToPrice,
+  calculateAuthoritativeBilling
+} = require('../../common/utils/customerPricing.util');
 const chatService = require('../chat/chat.service');
 const { getSocket } = require('../../config/socket');
 
@@ -893,9 +899,16 @@ const createRequest = async (jobCardIdentifier, payload, user) => {
       (wa) => getServiceDepartment(wa.jobCardService) === department
     );
 
+    const admin = isAdminUser(user);
+    const pricingProfile = await resolveCustomerPricing(tx, jobCard.customerId, jobCard.locationId);
+    const multiplier = Number(pricingProfile.priceMultiplier ?? 1) || 1;
     const createdServices = [];
     for (const selection of selections) {
       const serviceItem = serviceItemMap.get(selection.serviceItemId);
+      const basePrice = Number(serviceItem.defaultPrice ?? resolveLinePrice(selection));
+      const effectivePrice = admin && selection.price !== undefined && selection.price !== null
+        ? Number(resolveLinePrice(selection))
+        : applyMultiplierToPrice(basePrice, multiplier);
       const createdService = await tx.jobCardService.create({
         data: {
           jobCardId: jobCard.id,
@@ -905,7 +918,8 @@ const createRequest = async (jobCardIdentifier, payload, user) => {
           approvalStatusId: pendingApprovalStatus.id,
           serviceStatusId: pendingServiceStatusId,
           serviceName: serviceItem.name,
-          price: resolveLinePrice(selection),
+          basePrice,
+          price: effectivePrice,
           quantity: selection.quantity,
           isAdditional: true,
           createdById: user && user.userId ? user.userId : null
@@ -930,32 +944,35 @@ const createRequest = async (jobCardIdentifier, payload, user) => {
     }
 
     if (billingPayload) {
-      const existingApprovedSubtotal = (jobCard.services || [])
-        .filter((s) => s.approvalStatus?.statusCode !== 'REJECTED' && !['REJECTED', 'CANCELLED'].includes(s.serviceStatus?.statusCode))
-        .reduce((sum, s) => sum + (Number(s.price) * (s.quantity || 1)), 0);
+      const existingBillableServices = (jobCard.services || [])
+        .filter((s) => s.approvalStatus?.statusCode !== 'REJECTED' && !['REJECTED', 'CANCELLED'].includes(s.serviceStatus?.statusCode));
 
-      const mergedBillingInput = {
-        taxRate: billingPayload.taxRate !== undefined ? billingPayload.taxRate : (jobCard.taxRate ?? 0),
-        discountAmount: billingPayload.discountAmount !== undefined
-          ? billingPayload.discountAmount
-          : (billingPayload.discount !== undefined ? billingPayload.discount : (jobCard.discountAmount ?? 0)),
-        ...billingPayload
-      };
-      const billingSummary = calculateBillingSummary(
-        mergedBillingInput,
-        existingApprovedSubtotal,
-        Number(jobCard.taxRate || 0)
-      );
+      const billingSummary = calculateAuthoritativeBilling({
+        services: existingBillableServices.map((s) => ({
+          id: s.id,
+          basePrice: Number(s.basePrice ?? s.price ?? 0),
+          price: admin ? Number(s.price) : undefined,
+          quantity: s.quantity || 1,
+          isExcludedFromBill: false
+        })),
+        pricingProfile,
+        taxRate: pricingProfile.defaultTaxRate,
+        adminOverrides: admin ? billingPayload : null,
+        allowAdminOverrides: admin
+      });
 
       jobCardUpdateData.serviceSubtotal = billingSummary.serviceSubtotal;
       jobCardUpdateData.taxRate = billingSummary.taxRate;
       jobCardUpdateData.taxAmount = billingSummary.taxAmount;
+      jobCardUpdateData.discountType = billingSummary.discountType;
+      jobCardUpdateData.discountValue = billingSummary.discountValue;
       jobCardUpdateData.discountAmount = billingSummary.discountAmount;
       jobCardUpdateData.finalAmount = billingSummary.finalAmount;
       jobCardUpdateData.totalEstimate = billingSummary.finalAmount;
-      if (billingSummary.discountReason !== undefined) {
-        jobCardUpdateData.discountReason = billingSummary.discountReason;
-      }
+      jobCardUpdateData.discountReason = billingSummary.discountReason;
+      jobCardUpdateData.customerCategoryCode = billingSummary.customerCategoryCode;
+      jobCardUpdateData.priceMultiplier = billingSummary.priceMultiplier;
+      jobCardUpdateData.appliedPricingSource = billingSummary.appliedPricingSource;
     }
 
     if (Object.keys(jobCardUpdateData).length > 0) {
@@ -1473,27 +1490,39 @@ const handleTwilioWebhook = async (req) => {
           { approvalStatus: { statusCode: { not: 'REJECTED' } } }
         ]
       },
-      select: { price: true, quantity: true }
+      select: { basePrice: true, price: true, quantity: true }
     });
 
-    const computedSubtotal = activeServices.reduce((sum, s) => sum + (Number(s.price) * s.quantity), 0);
-    const billingSummary = calculateBillingSummary(
-      {
-        taxRate: approval.jobCard.taxRate ?? 0,
-        discountAmount: approval.jobCard.discountAmount ?? 0
-      },
-      computedSubtotal,
-      0
-    );
+    const approvalPricingProfile = await resolveCustomerPricing(tx, approval.jobCard.customerId, approval.jobCard.locationId);
+    const billingSummary = calculateAuthoritativeBilling({
+      services: activeServices.map((s) => ({
+        basePrice: Number(s.basePrice ?? s.price ?? 0),
+        price: Number(s.price ?? 0),
+        quantity: s.quantity || 1,
+        isExcludedFromBill: false
+      })),
+      pricingProfile: approvalPricingProfile,
+      taxRate: approval.jobCard.taxRate !== null && approval.jobCard.taxRate !== undefined
+        ? Number(approval.jobCard.taxRate)
+        : approvalPricingProfile.defaultTaxRate,
+      allowAdminOverrides: false
+    });
 
     await tx.jobCard.update({
       where: { id: approval.jobCardId },
       data: {
         approvalStatusId: approvalStatus.id,
         serviceSubtotal: billingSummary.serviceSubtotal,
+        taxRate: billingSummary.taxRate,
         taxAmount: billingSummary.taxAmount,
+        discountType: billingSummary.discountType,
+        discountValue: billingSummary.discountValue,
+        discountAmount: billingSummary.discountAmount,
         finalAmount: billingSummary.finalAmount,
-        totalEstimate: billingSummary.finalAmount
+        totalEstimate: billingSummary.finalAmount,
+        customerCategoryCode: billingSummary.customerCategoryCode,
+        priceMultiplier: billingSummary.priceMultiplier,
+        appliedPricingSource: billingSummary.appliedPricingSource
       }
     });
 

@@ -12,6 +12,11 @@ const { completeStage } = require('../processStageTracking/processStageTracking.
 const { startNextAssignmentPendingStage, syncAssignmentPendingStages } = require('../processStageTracking/departmentAssignmentStage.service');
 const { getServiceDepartment, normalizeDepartment } = require('../../common/utils/department.util');
 const { calculateBillingSummary, toOptionalNonNegativeNumber } = require('../../common/utils/billing.util');
+const {
+  isAdminUser,
+  resolveCustomerPricing,
+  calculateAuthoritativeBilling
+} = require('../../common/utils/customerPricing.util');
 const { assertMechanicHasCapacity } = require('../../common/utils/mechanicWorkload.util');
 const jobCardService = require('../jobCards/jobCard.service');
 const { updateAssignedAdvisorOnJobCard, notifyJobCardCreated } = require('../advisorAssignment/advisorAssignment.service');
@@ -1908,11 +1913,25 @@ const createFromGateEntry = async (payload, user, files = []) => {
     throw createHttpError(400, 'One or more service items are invalid or inactive');
   }
 
-  const computedSubtotal = resolvedServiceItems.reduce((sum, item) => {
-    return sum + (item.price * item.quantity);
-  }, 0);
-  const serviceCenterTax = Number(gateEntry.location?.serviceCenter?.tax) || 0;
-  const billingSummary = buildBillingSummary(extractBillingInput(payload), computedSubtotal, serviceCenterTax);
+  const admin = isAdminUser(user);
+  const pricingProfile = await resolveCustomerPricing(prisma, gateEntry.customerId, gateEntry.locationId);
+  const billingSummary = calculateAuthoritativeBilling({
+    services: resolvedServiceItems.map((item) => {
+      const matchedDb = serviceItemMap.get(item.serviceItemId);
+      const basePrice = Number(matchedDb?.defaultPrice ?? item.price ?? 0);
+      return {
+        ...item,
+        basePrice,
+        price: admin ? item.price : undefined,
+        isExcludedFromBill: false
+      };
+    }),
+    pricingProfile,
+    taxRate: pricingProfile.defaultTaxRate,
+    adminOverrides: admin ? extractBillingInput(payload) : null,
+    allowAdminOverrides: admin
+  });
+  const pricedServiceItems = billingSummary.services;
   const customerApprovalDecision = normalizeCustomerApproval(payload);
   const uploadedPhotos = await uploadVehiclePhotos(files, user.userId, payload.photoCategories);
   const auditModuleId = await resolveJobCardAuditModuleId(user.userId);
@@ -2055,9 +2074,14 @@ const createFromGateEntry = async (payload, user, files = []) => {
         serviceSubtotal: billingSummary.serviceSubtotal,
         taxRate: billingSummary.taxRate,
         taxAmount: billingSummary.taxAmount,
+        discountType: billingSummary.discountType,
+        discountValue: billingSummary.discountValue,
         discountAmount: billingSummary.discountAmount,
         finalAmount: billingSummary.finalAmount,
         discountReason: billingSummary.discountReason,
+        customerCategoryCode: billingSummary.customerCategoryCode,
+        priceMultiplier: billingSummary.priceMultiplier,
+        appliedPricingSource: billingSummary.appliedPricingSource,
         customerComplaint,
         additionalNotes,
         createdById: user.userId || null
@@ -2115,13 +2139,14 @@ const createFromGateEntry = async (payload, user, files = []) => {
       : null;
 
     await tx.jobCardService.createMany({
-      data: resolvedServiceItems.map((item) => {
+      data: pricedServiceItems.map((item) => {
         return {
           jobCardId: jobCard.id,
           approvalId: approval ? approval.id : null,
           serviceItemId: item.serviceItemId,
           approvalStatusId: serviceApprovalStatusId,
           serviceName: item.serviceName,
+          basePrice: item.basePrice,
           price: item.price,
           quantity: item.quantity,
           serviceStatusId,

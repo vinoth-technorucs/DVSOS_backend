@@ -103,6 +103,10 @@ const MENU_SEED_DATA = [
       { name: 'Service Center & Location', path: '/locations', icon: 'MapPin' },
       { name: 'Role Management', path: '/roles', icon: 'ShieldCheck' },
       { name: 'User Management', path: '/users', icon: 'Users' },
+      { name: 'Customers', path: '/customers', icon: 'Users' },
+      { name: 'Job Cards', path: '/job-cards', icon: 'ClipboardList' },
+      { name: 'Pricing & Discounts', path: '/admin/pricing-discounts', icon: 'Percent' },
+      { name: 'Financial Summary', path: '/admin/financial-summary', icon: 'IndianRupee' },
       { name: 'Vehicle Entry', path: '/gate-entry', icon: 'LogIn' },
       { name: 'Audit Logs', path: '/audit-logs', icon: 'FileText' }
     ]
@@ -200,7 +204,8 @@ const seedMenus = async (prisma) => {
           update: {
             canRead: true,
             canCreate: true,
-            canUpdate: true
+            canUpdate: true,
+            ...(moduleMenu.module === 'admin' && ['/admin/pricing-discounts', '/customers'].includes(menu.path) ? { canDelete: true } : {})
           },
           create: {
             roleId: role.id,
@@ -208,7 +213,7 @@ const seedMenus = async (prisma) => {
             canRead: true,
             canCreate: true,
             canUpdate: true,
-            canDelete: false
+            canDelete: moduleMenu.module === 'admin' && ['/admin/pricing-discounts', '/customers'].includes(menu.path)
           }
         });
       }

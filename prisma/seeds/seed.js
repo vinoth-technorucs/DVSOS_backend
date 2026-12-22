@@ -7,6 +7,7 @@ const { seedServiceCategories } = require('./seedServiceCategories');
 const { seedServiceCentersLocations } = require('./seedServiceCentersLocations');
 const { seedStatusMasters } = require('./seedStatusMasters');
 const { seedStageTimeLimits } = require('./seedStageTimeLimits');
+const { seedCustomerCategoryRules } = require('./seedCustomerCategoryRules');
 
 const prisma = new PrismaClient();
 
@@ -19,6 +20,7 @@ const runSeed = async () => {
   await seedServiceCategories(prisma);
   await seedMenus(prisma);
   await seedAdminRoleMenuPermissions(prisma);
+  await seedCustomerCategoryRules(prisma);
 };
 
 runSeed()

@@ -314,6 +314,10 @@ model User {
   assignedWorkAssignments        WorkAssignment[]          @relation("WorkAssignmentAssignedUser")
   createdWorkAssignments         WorkAssignment[]          @relation("WorkAssignmentCreatedBy")
   modifiedWorkAssignments        WorkAssignment[]          @relation("WorkAssignmentModifiedBy")
+  createdCategoryRules           CustomerCategoryRule[]    @relation("CategoryRuleCreatedBy")
+  modifiedCategoryRules          CustomerCategoryRule[]    @relation("CategoryRuleModifiedBy")
+  createdCustomerDiscounts       CustomerDiscount[]        @relation("CustomerDiscountCreatedBy")
+  modifiedCustomerDiscounts      CustomerDiscount[]        @relation("CustomerDiscountModifiedBy")
 
   @@map("users")
 }
@@ -462,6 +466,8 @@ model Customer {
   alternateMobileNo     String?                @map("alternate_mobile_no") @db.NVarChar(20)
   emailId               String?                @map("email_id") @db.NVarChar(150)
   address               String?                @db.NVarChar(500)
+  customerCategory      String                 @default("NORMAL") @map("customer_category") @db.NVarChar(30)
+  categoryNotes         String?                @map("category_notes") @db.NVarChar(500)
   isActive              Boolean                @default(true) @map("is_active")
   createdById           Int?                   @map("created_by")
   modifiedById          Int?                   @map("modified_by")
@@ -470,12 +476,54 @@ model Customer {
   createdBy             User?                  @relation("CustomerCreatedBy", fields: [createdById], references: [id], onDelete: NoAction, onUpdate: NoAction)
   location              Location?              @relation(fields: [locationId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   modifiedBy            User?                  @relation("CustomerModifiedBy", fields: [modifiedById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  discountOverride      CustomerDiscount?
   gateEntries           GateEntry[]
   jobCards              JobCard[]
   processStageTrackings ProcessStageTracking[]
   vehicles              Vehicle[]
 
+  @@index([customerCategory])
   @@map("customers")
+}
+
+model CustomerCategoryRule {
+  id                Int      @id @default(autoincrement())
+  categoryCode      String   @unique @map("category_code") @db.NVarChar(30)
+  displayName       String   @map("display_name") @db.NVarChar(60)
+  discountType      String   @default("NONE") @map("discount_type") @db.NVarChar(20)
+  discountValue     Decimal  @default(0) @map("discount_value") @db.Decimal(10, 2)
+  maxDiscountAmount Decimal? @map("max_discount_amount") @db.Decimal(10, 2)
+  priceMultiplier   Decimal  @default(1.00) @map("price_multiplier") @db.Decimal(5, 2)
+  description       String?  @db.NVarChar(500)
+  isActive          Boolean  @default(true) @map("is_active")
+  createdById       Int?     @map("created_by")
+  modifiedById      Int?     @map("modified_by")
+  createdAt         DateTime @default(dbgenerated("sysutcdatetime()")) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+  createdBy         User?    @relation("CategoryRuleCreatedBy", fields: [createdById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  modifiedBy        User?    @relation("CategoryRuleModifiedBy", fields: [modifiedById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@map("customer_category_rules")
+}
+
+model CustomerDiscount {
+  id                Int      @id @default(autoincrement())
+  customerId        Int      @unique @map("customer_id")
+  discountType      String   @default("NONE") @map("discount_type") @db.NVarChar(20)
+  discountValue     Decimal  @default(0) @map("discount_value") @db.Decimal(10, 2)
+  maxDiscountAmount Decimal? @map("max_discount_amount") @db.Decimal(10, 2)
+  priceMultiplier   Decimal? @map("price_multiplier") @db.Decimal(5, 2)
+  reason            String?  @db.NVarChar(255)
+  isActive          Boolean  @default(true) @map("is_active")
+  createdById       Int?     @map("created_by")
+  modifiedById      Int?     @map("modified_by")
+  createdAt         DateTime @default(dbgenerated("sysutcdatetime()")) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+  customer          Customer @relation(fields: [customerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  createdBy         User?    @relation("CustomerDiscountCreatedBy", fields: [createdById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  modifiedBy        User?    @relation("CustomerDiscountModifiedBy", fields: [modifiedById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@map("customer_discounts")
 }
 
 model Vehicle {
@@ -623,6 +671,11 @@ model JobCard {
   discountAmount          Decimal?               @map("discount_amount") @db.Decimal(10, 2)
   finalAmount             Decimal?               @map("final_amount") @db.Decimal(10, 2)
   discountReason          String?                @map("discount_reason") @db.NVarChar(255)
+  customerCategoryCode    String?                @map("customer_category_code") @db.NVarChar(30)
+  priceMultiplier         Decimal?               @default(1.00) @map("price_multiplier") @db.Decimal(5, 2)
+  discountType            String?                @map("discount_type") @db.NVarChar(20)
+  discountValue           Decimal?               @map("discount_value") @db.Decimal(10, 2)
+  appliedPricingSource    String?                @map("applied_pricing_source") @db.NVarChar(30)
   paymentMode             String?                @map("payment_mode") @db.NVarChar(30)
   paidAmount              Decimal?               @map("paid_amount") @db.Decimal(10, 2)
   paymentDoneAt           DateTime?              @map("payment_done_at")
@@ -687,6 +740,7 @@ model JobCardService {
   approvalStatusId       Int?                    @map("approval_status_id")
   serviceStatusId        Int?                    @map("service_status_id")
   serviceName            String                  @map("service_name") @db.NVarChar(150)
+  basePrice              Decimal?                @map("base_price") @db.Decimal(10, 2)
   price                  Decimal                 @db.Decimal(10, 2)
   quantity               Int                     @default(1)
   isAdditional           Boolean                 @default(false) @map("is_additional")

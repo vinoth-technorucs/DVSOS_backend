@@ -9,10 +9,23 @@ const customerSelect = {
   alternateMobileNo: true,
   emailId: true,
   address: true,
+  customerCategory: true,
+  categoryNotes: true,
   isActive: true,
   locationId: true,
   createdAt: true,
   updatedAt: true,
+  discountOverride: {
+    select: {
+      id: true,
+      discountType: true,
+      discountValue: true,
+      maxDiscountAmount: true,
+      priceMultiplier: true,
+      reason: true,
+      isActive: true
+    }
+  },
   location: {
     select: {
       id: true,
@@ -27,7 +40,7 @@ const customerSelect = {
   }
 };
 
-const buildCustomerWhere = ({ search, isActive, locationId } = {}) => {
+const buildCustomerWhere = ({ search, isActive, locationId, category } = {}) => {
   const where = {};
 
   if (typeof isActive === 'boolean') {
@@ -36,6 +49,10 @@ const buildCustomerWhere = ({ search, isActive, locationId } = {}) => {
 
   if (locationId) {
     where.locationId = locationId;
+  }
+
+  if (category) {
+    where.customerCategory = category;
   }
 
   if (search) {
@@ -50,8 +67,8 @@ const buildCustomerWhere = ({ search, isActive, locationId } = {}) => {
   return where;
 };
 
-const listCustomers = async ({ page, limit, search, isActive, locationId }) => {
-  const where = buildCustomerWhere({ search, isActive, locationId });
+const listCustomers = async ({ page, limit, search, isActive, locationId, category }) => {
+  const where = buildCustomerWhere({ search, isActive, locationId, category });
   const skip = (page - 1) * limit;
 
   const [customers, total] = await prisma.$transaction([

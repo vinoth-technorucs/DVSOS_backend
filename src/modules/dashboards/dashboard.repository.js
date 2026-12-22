@@ -65,7 +65,8 @@ const getAdminDashboard = async ({ recentUserLimit = 5 } = {}) => {
     activeRoles,
     serviceItems,
     serviceCategories,
-    recentUsers
+    recentUsers,
+    jobCardsForFinance
   ] = await prisma.$transaction([
     prisma.user.count(),
     prisma.role.count({ where: { isActive: true } }),
@@ -75,16 +76,73 @@ const getAdminDashboard = async ({ recentUserLimit = 5 } = {}) => {
       select: recentUserSelect,
       orderBy: { createdAt: 'desc' },
       take: recentUserLimit
+    }),
+    prisma.jobCard.findMany({
+      select: {
+        serviceSubtotal: true,
+        discountAmount: true,
+        taxAmount: true,
+        finalAmount: true,
+        totalEstimate: true,
+        paidAmount: true,
+        paymentDoneAt: true,
+        customerCategoryCode: true,
+        customer: { select: { customerCategory: true } },
+        currentStatus: { select: { statusCode: true } }
+      }
     })
   ]);
+
+  let grossSubtotal = 0;
+  let totalDiscounts = 0;
+  let totalTax = 0;
+  let netRevenue = 0;
+  let collectedAmount = 0;
+  let pendingAmount = 0;
+  const categoryBreakdown = {
+    SPECIAL: { categoryCode: 'SPECIAL', displayName: 'Priority', count: 0, netRevenue: 0, discounts: 0 },
+    NORMAL: { categoryCode: 'NORMAL', displayName: 'Regular', count: 0, netRevenue: 0, discounts: 0 },
+    PROBLEMATIC: { categoryCode: 'PROBLEMATIC', displayName: 'Watchlist', count: 0, netRevenue: 0, discounts: 0 }
+  };
+
+  for (const jc of jobCardsForFinance) {
+    const subtotal = Number(jc.serviceSubtotal ?? jc.totalEstimate ?? 0);
+    const discount = Number(jc.discountAmount ?? 0);
+    const tax = Number(jc.taxAmount ?? 0);
+    const finalAmt = Number(jc.finalAmount ?? jc.totalEstimate ?? 0);
+    const cat = String(jc.customerCategoryCode || jc.customer?.customerCategory || 'NORMAL').toUpperCase();
+    const bucket = categoryBreakdown[cat] || categoryBreakdown.NORMAL;
+
+    grossSubtotal += subtotal;
+    totalDiscounts += discount;
+    totalTax += tax;
+    netRevenue += finalAmt;
+    if (jc.paymentDoneAt) {
+      collectedAmount += Number(jc.paidAmount ?? finalAmt);
+    } else if (jc.currentStatus?.statusCode !== 'REJECTED') {
+      pendingAmount += finalAmt;
+    }
+
+    bucket.count += 1;
+    bucket.netRevenue = Number((bucket.netRevenue + finalAmt).toFixed(2));
+    bucket.discounts = Number((bucket.discounts + discount).toFixed(2));
+  }
 
   return {
     summary: {
       totalUsers,
       activeRoles,
       serviceItems,
-      serviceCategories
+      serviceCategories,
+      invoiceCount: jobCardsForFinance.length,
+      grossSubtotal: Number(grossSubtotal.toFixed(2)),
+      totalDiscounts: Number(totalDiscounts.toFixed(2)),
+      totalTax: Number(totalTax.toFixed(2)),
+      netRevenue: Number(netRevenue.toFixed(2)),
+      collectedAmount: Number(collectedAmount.toFixed(2)),
+      pendingAmount: Number(pendingAmount.toFixed(2))
     },
+    categoryBreakdown: Object.values(categoryBreakdown),
     recentUsers
   };
 };

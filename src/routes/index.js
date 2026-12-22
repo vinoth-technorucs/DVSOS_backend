@@ -43,6 +43,7 @@ const stageTimeLimitRoutes = require('../modules/stageTimeLimits/stageTimeLimit.
 const stageTimeLimitDropdownRoutes = require('../modules/stageTimeLimits/stageTimeLimitDropdown.routes');
 const { bayRoutes, crmBayRoutes } = require('../modules/bays/bay.routes');
 const cashierRoutes = require('../modules/cashier/cashier.routes');
+const customerPricingRoutes = require('../modules/customerPricing/customerPricing.routes');
 const { adminMechanicRoutes, mechanicRoutes } = require('../modules/mechanics/mechanics.routes');
 
 router.use('/', stageTimeLimitDropdownRoutes);
@@ -90,6 +91,7 @@ router.use('/crm/bays', crmBayRoutes);
 router.use('/storage', storageRoutes);
 router.use('/chat', chatRoutes);
 router.use('/cashier', cashierRoutes);
+router.use('/customer-pricing', customerPricingRoutes);
 router.use('/admin/mechanics', adminMechanicRoutes);
 router.use('/mechanics', mechanicRoutes);
 
