@@ -11,6 +11,7 @@ const serviceItemSelect = {
   id: true,
   categoryId: true,
   name: true,
+  model: true,
   slug: true,
   description: true,
   defaultPrice: true,
@@ -23,7 +24,7 @@ const serviceItemSelect = {
   }
 };
 
-const buildServiceItemWhere = ({ search, categoryId, isActive, onlyActiveCategory } = {}) => {
+const buildServiceItemWhere = ({ search, categoryId, model, isActive, onlyActiveCategory } = {}) => {
   const where = {};
 
   if (typeof isActive === 'boolean') {
@@ -34,6 +35,10 @@ const buildServiceItemWhere = ({ search, categoryId, isActive, onlyActiveCategor
     where.categoryId = categoryId;
   }
 
+  if (model) {
+    where.model = { contains: model };
+  }
+
   if (onlyActiveCategory) {
     where.category = { isActive: true };
   }
@@ -41,6 +46,7 @@ const buildServiceItemWhere = ({ search, categoryId, isActive, onlyActiveCategor
   if (search) {
     where.OR = [
       { name: { contains: search } },
+      { model: { contains: search } },
       { slug: { contains: search } },
       { description: { contains: search } }
     ];
@@ -105,8 +111,8 @@ const findCategoryById = (id) => {
   });
 };
 
-const listServiceItems = async ({ page, limit, search, categoryId, isActive, onlyActiveCategory }) => {
-  const where = buildServiceItemWhere({ search, categoryId, isActive, onlyActiveCategory });
+const listServiceItems = async ({ page, limit, search, categoryId, model, isActive, onlyActiveCategory }) => {
+  const where = buildServiceItemWhere({ search, categoryId, model, isActive, onlyActiveCategory });
   const skip = (page - 1) * limit;
 
   const [serviceItems, total] = await prisma.$transaction([

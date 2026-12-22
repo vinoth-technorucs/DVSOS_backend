@@ -334,6 +334,99 @@ const notifyJobCardCreated = async ({ jobCard, gateEntry, registrationNumber, lo
   }
 };
 
+const notifyAdditionalWorkRequested = async ({ jobCard, approval, services = [], locationId, requestedByUserId }) => {
+  const numLocationId = Number(locationId || jobCard?.locationId);
+  if (!jobCard?.id || !approval?.id || !numLocationId) return;
+
+  try {
+    let recipients = [];
+    const primaryAdvisorId = jobCard.gateEntry?.assignedAdvisorId ? Number(jobCard.gateEntry.assignedAdvisorId) : null;
+    const creatorId = jobCard.createdById ? Number(jobCard.createdById) : null;
+
+    if (primaryAdvisorId) {
+      const advisor = await prisma.user.findFirst({
+        where: { id: primaryAdvisorId, isActive: true },
+        select: { id: true, fullName: true }
+      });
+      if (advisor) recipients.push(advisor);
+    }
+
+    if (recipients.length === 0 && creatorId) {
+      const creator = await prisma.user.findFirst({
+        where: { id: creatorId, isActive: true },
+        select: { id: true, fullName: true }
+      });
+      if (creator) recipients.push(creator);
+    }
+
+    if (recipients.length === 0) {
+      recipients = await prisma.user.findMany({
+        where: {
+          locationId: numLocationId,
+          isActive: true,
+          role: {
+            slug: { in: ADVISOR_ROLE_SLUGS }
+          }
+        },
+        select: { id: true, fullName: true }
+      });
+    }
+
+    if (requestedByUserId && recipients.length > 1) {
+      recipients = recipients.filter((r) => r.id !== Number(requestedByUserId));
+    }
+
+    if (recipients.length === 0) return;
+
+    const io = getSocket();
+    const vehicleNo = jobCard.vehicle?.registrationNo || 'vehicle';
+    const amount = Number(approval.totalAmount || 0).toLocaleString('en-IN');
+    const codeLabel = approval.approvalCode ? ` (${approval.approvalCode})` : '';
+    const title = 'Additional Work Pending Follow-up';
+    const message = `Additional work${codeLabel} requested for ${vehicleNo} (${jobCard.jobCardNo}) — Rs. ${amount}. Follow up with customer to approve or reject.`;
+
+    for (const recipient of recipients) {
+      const notification = await prisma.notification.create({
+        data: {
+          userId: recipient.id,
+          locationId: numLocationId,
+          gateEntryId: jobCard.gateEntry?.id || jobCard.gateEntryId || null,
+          jobCardId: jobCard.id,
+          title,
+          message,
+          type: 'ADDITIONAL_WORK_PENDING',
+          sentAt: null,
+          retryCount: 0
+        }
+      });
+
+      if (io) {
+        const notifPayload = {
+          id: notification.id,
+          type: notification.type,
+          title: notification.title,
+          message: notification.message,
+          gateEntryId: jobCard.gateEntry?.id || jobCard.gateEntryId || null,
+          jobCardId: jobCard.id,
+          jobCardNo: jobCard.jobCardNo,
+          approvalId: approval.id,
+          approvalCode: approval.approvalCode,
+          registrationNumber: vehicleNo,
+          createdAt: notification.createdAt
+        };
+        io.to(`user:${recipient.id}`).emit('new-notification', notifPayload);
+        io.to(`user:${recipient.id}`).emit('notification-created', notifPayload);
+      }
+    }
+
+    runFcmSenderWorkflow().catch((fcmErr) => {
+      console.warn('Immediate FCM dispatch warning:', fcmErr?.message);
+    });
+  } catch (error) {
+    console.warn('Failed to send additional work advisor notification:', error?.message);
+  }
+};
+
 module.exports = {
   ADVISOR_ROLE_SLUGS,
   UNASSIGNED_ALERT_ROLE_SLUGS,
@@ -342,5 +435,6 @@ module.exports = {
   notifyAssignment,
   notifyGateEntryCreated,
   notifyJobCardCreated,
+  notifyAdditionalWorkRequested,
   updateAssignedAdvisorOnJobCard
 };

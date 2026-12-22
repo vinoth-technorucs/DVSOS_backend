@@ -3,6 +3,7 @@ const { createValidation, apiResponse } = require('../common');
 const validation = createValidation([
   { name: 'categoryId', type: 'int' },
   { name: 'name', type: 'string', maxLength: 100 },
+  { name: 'model', type: 'string', required: false, maxLength: 100 },
   { name: 'defaultPrice', type: 'decimal' },
   { name: 'description', type: 'string', required: false, maxLength: 200 }
 ]);

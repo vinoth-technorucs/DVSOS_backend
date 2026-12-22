@@ -2613,6 +2613,8 @@ const updateJobCardServices = async (jobCardId, servicesPayload, user) => {
     const statuses = await tx.statusMaster.findMany({
       where: { module: { is: { moduleCode: 'job-card-service', isActive: true } }, isActive: true }
     });
+    const rejectedApprovalIds = new Set();
+    let rejectedApprovalStatusId = null;
 
     for (const payloadService of (servicesPayload || [])) {
       const serviceId = Number(payloadService.id);
@@ -2625,18 +2627,15 @@ const updateJobCardServices = async (jobCardId, servicesPayload, user) => {
       if (!existingService) continue;
 
       if (existingService.serviceStatusId !== statusObj.id) {
-        // 1. Completed service cannot be changed
         const currentServiceStatus = await tx.statusMaster.findUnique({ where: { id: existingService.serviceStatusId } });
         if (currentServiceStatus?.statusCode === 'COMPLETED') {
           throw createHttpError(400, 'Completed service status cannot be changed');
         }
 
-        // Water wash service cannot be postponed as there is no subsequent service stage
         if (statusObj.statusCode === 'POSTPONED' && getServiceDepartment(existingService) === 'water-wash') {
           throw createHttpError(400, 'Water wash service cannot be postponed as there is no subsequent service stage');
         }
 
-        // 2. Additional work must be customer approved before it can be started / progressed
         if (existingService.isAdditional && ['ASSIGNED', 'IN_PROGRESS', 'COMPLETED'].includes(statusObj.statusCode)) {
           const approval = existingService.approvalId ? await tx.jobCardApproval.findUnique({
             where: { id: existingService.approvalId },
@@ -2648,7 +2647,6 @@ const updateJobCardServices = async (jobCardId, servicesPayload, user) => {
           }
         }
 
-        // 3. Validate "In Progress"
         if (statusObj.statusCode === 'IN_PROGRESS') {
           const isWaterWash = getServiceDepartment(existingService) === 'water-wash';
           const assignment = jobCard.workAssignments.find(a => a.jobCardServiceId === serviceId);
@@ -2657,9 +2655,32 @@ const updateJobCardServices = async (jobCardId, servicesPayload, user) => {
           }
         }
 
+        const isRejection = ['REJECTED', 'CANCELLED'].includes(statusObj.statusCode)
+          || statusObj.statusCode.endsWith('_REJECTED')
+          || statusObj.statusCode.endsWith('_CANCELLED');
+
+        let nextApprovalStatusId = null;
+        if (existingService.isAdditional && isRejection) {
+          if (!rejectedApprovalStatusId) {
+            rejectedApprovalStatusId = await resolveStatusIdFromCodes(
+              tx,
+              STATUS_MODULE_CODES.APPROVAL_STATUS,
+              APPROVAL_REJECTED_STATUS_CODES
+            );
+          }
+          nextApprovalStatusId = rejectedApprovalStatusId;
+          if (existingService.approvalId) {
+            rejectedApprovalIds.add(existingService.approvalId);
+          }
+        }
+
         await tx.jobCardService.update({
           where: { id: serviceId },
-          data: { serviceStatusId: statusObj.id, modifiedById: user?.userId || null }
+          data: {
+            serviceStatusId: statusObj.id,
+            ...(nextApprovalStatusId ? { approvalStatusId: nextApprovalStatusId } : {}),
+            modifiedById: user?.userId || null
+          }
         });
 
         await tx.jobCardServiceHistory.create({
@@ -2819,6 +2840,81 @@ const updateJobCardServices = async (jobCardId, servicesPayload, user) => {
           }
         }
       }
+    }
+
+    if (rejectedApprovalIds.size > 0 && rejectedApprovalStatusId) {
+      for (const approvalId of rejectedApprovalIds) {
+        const siblingServices = await tx.jobCardService.findMany({
+          where: { approvalId },
+          include: { serviceStatus: true, approvalStatus: true }
+        });
+        const allSiblingsRejected = siblingServices.length > 0 && siblingServices.every((s) => {
+          const sCode = String(s.serviceStatus?.statusCode || '').trim().toUpperCase();
+          const aCode = String(s.approvalStatus?.statusCode || '').trim().toUpperCase();
+          return aCode === 'REJECTED' || sCode === 'REJECTED' || sCode === 'CANCELLED' || sCode.endsWith('_REJECTED') || sCode.endsWith('_CANCELLED');
+        });
+
+        if (allSiblingsRejected) {
+          const parentApproval = await tx.jobCardApproval.findUnique({
+            where: { id: approvalId },
+            select: { id: true, respondedAt: true }
+          });
+          if (parentApproval && !parentApproval.respondedAt) {
+            await tx.jobCardApproval.update({
+              where: { id: approvalId },
+              data: {
+                statusId: rejectedApprovalStatusId,
+                customerResponse: 'Rejected by supervisor (Customer unreachable / No response)',
+                respondedAt: new Date(),
+                modifiedById: user?.userId || null
+              }
+            });
+          }
+        }
+      }
+
+      const activeServices = await tx.jobCardService.findMany({
+        where: {
+          jobCardId: parsedJobCardId,
+          AND: [
+            { OR: [{ approvalStatusId: null }, { approvalStatus: { statusCode: { not: 'REJECTED' } } }] },
+            { OR: [{ serviceStatusId: null }, { serviceStatus: { statusCode: { notIn: ['REJECTED', 'CANCELLED'] } } }] }
+          ]
+        },
+        select: { basePrice: true, price: true, quantity: true }
+      });
+
+      const pricingProfile = await resolveCustomerPricing(tx, jobCard.customerId, jobCard.locationId);
+      const billingSummary = calculateAuthoritativeBilling({
+        services: activeServices.map((s) => ({
+          basePrice: Number(s.basePrice ?? s.price ?? 0),
+          price: Number(s.price ?? 0),
+          quantity: s.quantity || 1,
+          isExcludedFromBill: false
+        })),
+        pricingProfile,
+        taxRate: jobCard.taxRate !== null && jobCard.taxRate !== undefined
+          ? Number(jobCard.taxRate)
+          : pricingProfile.defaultTaxRate,
+        allowAdminOverrides: false
+      });
+
+      await tx.jobCard.update({
+        where: { id: parsedJobCardId },
+        data: {
+          serviceSubtotal: billingSummary.serviceSubtotal,
+          taxRate: billingSummary.taxRate,
+          taxAmount: billingSummary.taxAmount,
+          discountType: billingSummary.discountType,
+          discountValue: billingSummary.discountValue,
+          discountAmount: billingSummary.discountAmount,
+          finalAmount: billingSummary.finalAmount,
+          totalEstimate: billingSummary.finalAmount,
+          customerCategoryCode: billingSummary.customerCategoryCode,
+          priceMultiplier: billingSummary.priceMultiplier,
+          appliedPricingSource: billingSummary.appliedPricingSource
+        }
+      });
     }
 
     // Recalculate job card status based on updated services

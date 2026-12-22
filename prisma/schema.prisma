@@ -634,6 +634,7 @@ model ServiceItem {
   id               Int              @id @default(autoincrement())
   categoryId       Int              @map("category_id")
   name             String           @db.NVarChar(150)
+  model            String?          @db.NVarChar(100)
   slug             String           @unique @db.NVarChar(180)
   description      String?
   defaultPrice     Decimal          @default(0) @map("default_price") @db.Decimal(10, 2)

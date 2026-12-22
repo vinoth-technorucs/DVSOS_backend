@@ -16,6 +16,7 @@ const {
 } = require('../../common/utils/customerPricing.util');
 const chatService = require('../chat/chat.service');
 const { getSocket } = require('../../config/socket');
+const { notifyAdditionalWorkRequested } = require('../advisorAssignment/advisorAssignment.service');
 
 const storageProvider = createStorageProvider();
 const ROLE_ALIASES = {
@@ -443,6 +444,13 @@ const getJobCardForAdditionalWork = async (tx, jobCardIdentifier, user) => {
   const identifierWhere = buildJobCardIdentifierWhere(jobCardIdentifier);
   const includeConfig = {
     customer: true,
+    gateEntry: {
+      select: {
+        id: true,
+        gateEntryNo: true,
+        assignedAdvisorId: true
+      }
+    },
     vehicle: {
       include: {
         brand: true
@@ -1099,6 +1107,16 @@ const createRequest = async (jobCardIdentifier, payload, user) => {
     io.emit('jobCardQueueUpdate', { locationId: result.jobCard?.locationId || null });
   }
 
+  notifyAdditionalWorkRequested({
+    jobCard: result.jobCard,
+    approval: result.approval,
+    services: result.services,
+    locationId: result.jobCard?.locationId,
+    requestedByUserId: user?.userId || user?.id || null
+  }).catch((err) => {
+    console.warn('[Additional Work] Failed to notify advisor:', err?.message);
+  });
+
   return {
     approval: toApprovalResource(result.approval),
     services: result.services.map(toServiceResource)
@@ -1491,9 +1509,66 @@ const applyApprovalDecision = async (tx, approval, decision, options = {}) => {
   };
 };
 
+const APPROVAL_DECISION_ROLES = new Set([
+  'admin',
+  'super_admin',
+  'manager',
+  'managing_director',
+  'md',
+  'floor_supervisor',
+  'body_shop_supervisor',
+  'bodyshop_supervisor',
+  'mechanical_supervisor',
+  'supervisor',
+  'crm_team',
+  'advisor',
+  'service_advisor'
+]);
+
+const APPROVAL_DECISION_MODULES = new Set([
+  'admin',
+  'manager',
+  'managing-director',
+  'floor-supervisor',
+  'body-shop-supervisor',
+  'crm-team'
+]);
+
+const canRespondToApproval = (user) => {
+  if (!user) return false;
+  if (isAdminUser(user)) return true;
+
+  const roleToken = String(user.roleSlug || user.role?.slug || user.role || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[-\s]+/g, '_');
+
+  if (APPROVAL_DECISION_ROLES.has(roleToken)) return true;
+
+  if (Array.isArray(user.modules)) {
+    return user.modules.some((mod) => APPROVAL_DECISION_MODULES.has(String(mod || '').trim().toLowerCase()));
+  }
+
+  return false;
+};
+
+const getApprovalActorLabel = (user) => {
+  const roleToken = String(user?.roleSlug || user?.role?.slug || user?.role || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[-\s]+/g, '_');
+
+  if (isAdminUser(user) || roleToken === 'admin' || roleToken === 'super_admin') return 'Admin';
+  if (roleToken === 'managing_director' || roleToken === 'md') return 'MD';
+  if (roleToken === 'manager') return 'Manager';
+  if (roleToken.includes('supervisor') || roleToken === 'body_shop' || roleToken === 'bodyshop') return 'Supervisor';
+  if (roleToken.includes('advisor') || roleToken.includes('crm')) return 'Advisor';
+  return 'Staff';
+};
+
 const respondToApprovalByAdmin = async (approvalId, decision, payload, user) => {
-  if (!isAdminUser(user)) {
-    throw createHttpError(403, 'Only Admin can approve or reject additional work on behalf of the customer');
+  if (!canRespondToApproval(user)) {
+    throw createHttpError(403, 'You are not authorized to approve or reject additional work on behalf of the customer');
   }
 
   await ensureAdditionalWorkSchema();
@@ -1506,9 +1581,10 @@ const respondToApprovalByAdmin = async (approvalId, decision, payload, user) => 
 
   const rawComment = payload?.comments ?? payload?.customerResponse ?? payload?.reason ?? '';
   const trimmedComment = String(rawComment || '').trim();
-  const actorName = String(user?.fullName || user?.name || user?.emailId || 'Admin').trim();
+  const actorLabel = getApprovalActorLabel(user);
+  const actorName = String(user?.fullName || user?.name || user?.emailId || actorLabel).trim();
   const actionVerb = normalizedDecision === 'APPROVED' ? 'Approved' : 'Rejected';
-  const responseText = trimmedComment || `${actionVerb} by Admin (${actorName}) on behalf of customer`;
+  const responseText = trimmedComment || `${actionVerb} by ${actorLabel} (${actorName}) on behalf of customer`;
   const performedByUserId = user?.userId || user?.id || null;
 
   let socketEventPayload = null;
@@ -1542,13 +1618,13 @@ const respondToApprovalByAdmin = async (approvalId, decision, payload, user) => 
 
     const actionText = normalizedDecision === 'APPROVED' ? 'approved' : 'rejected';
     const systemMessageText = trimmedComment
-      ? `Additional work (${approval.approvalCode || `#${approval.id}`}) was ${actionText} by Admin (${actorName}) on behalf of customer. Comment: ${trimmedComment}`
-      : `Additional work (${approval.approvalCode || `#${approval.id}`}) was ${actionText} by Admin (${actorName}) on behalf of customer.`;
+      ? `Additional work (${approval.approvalCode || `#${approval.id}`}) was ${actionText} by ${actorLabel} (${actorName}) on behalf of customer. Comment: ${trimmedComment}`
+      : `Additional work (${approval.approvalCode || `#${approval.id}`}) was ${actionText} by ${actorLabel} (${actorName}) on behalf of customer.`;
 
     const decisionResult = await applyApprovalDecision(tx, approval, normalizedDecision, {
       responseText,
       performedByUserId,
-      auditComment: `Additional work ${actionText} by Admin (${actorName}) on behalf of customer`,
+      auditComment: `Additional work ${actionText} by ${actorLabel} (${actorName}) on behalf of customer`,
       systemMessageText,
       includeCustomerChatMessage: false
     });
@@ -1745,6 +1821,7 @@ module.exports = {
   getContext,
   createRequest,
   listRequests,
+  canRespondToApproval,
   respondToApprovalByAdmin,
   handleTwilioWebhook
 };

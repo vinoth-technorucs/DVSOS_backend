@@ -57,7 +57,7 @@ const validateIdentifierParam = (req, res, next) => {
 };
 
 const validateServiceItemPayload = (req, res, next) => {
-  const { categoryId, name, basePrice, estimatedMinutes } = req.body || {};
+  const { categoryId, name, model, basePrice, estimatedMinutes } = req.body || {};
   const parsedCategoryId = Number(categoryId);
 
   if (!Number.isInteger(parsedCategoryId) || parsedCategoryId <= 0) {
@@ -95,6 +95,16 @@ const validateServiceItemPayload = (req, res, next) => {
       statusCode: 400,
       success: false,
       message: 'service item name must be at least 3 characters',
+      data: {},
+      meta: {}
+    });
+  }
+
+  if (model !== undefined && model !== null && (typeof model !== 'string' || model.trim().length > 100)) {
+    return apiResponse(res, {
+      statusCode: 400,
+      success: false,
+      message: 'model must be a string up to 100 characters',
       data: {},
       meta: {}
     });

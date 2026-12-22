@@ -6,6 +6,7 @@ const baseController = createAdminMasterController(service, 'serviceItem', 'Serv
 
 const TEMPLATE_COLUMNS = [
   { header: 'Service Item Name', key: 'name', width: 30 },
+  { header: 'Model', key: 'model', width: 22 },
   { header: 'Category Group', key: 'categoryGroup', width: 25 },
   { header: 'Base Price', key: 'basePrice', width: 18 },
   { header: 'Est. Duration (Mins)', key: 'estimatedMinutes', width: 22 },

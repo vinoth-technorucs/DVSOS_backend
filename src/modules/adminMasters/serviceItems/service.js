@@ -16,6 +16,7 @@ const serviceItemSelect = {
   id: true,
   categoryId: true,
   name: true,
+  model: true,
   slug: true,
   description: true,
   defaultPrice: true,
@@ -43,6 +44,7 @@ const baseService = createAdminMasterService({
   fields: [
     { name: 'categoryId', type: 'int', required: true },
     { name: 'name', type: 'string', required: true },
+    { name: 'model', type: 'string' },
     { name: 'description', type: 'string' },
     { name: 'defaultPrice', type: 'decimal', required: true },
     { name: 'estimatedMinutes', type: 'optionalInt' },
@@ -51,9 +53,9 @@ const baseService = createAdminMasterService({
   hasIsActive: true,
   hasCreatedById: true,
   hasModifiedById: true,
-  slugFrom: 'name',
-  searchFields: ['name', 'slug', 'description', 'category.name'],
-  filterFields: ['categoryId'],
+  slugFrom: (data) => [data.name, data.model].filter(Boolean).join(' '),
+  searchFields: ['name', 'model', 'slug', 'description', 'category.name'],
+  filterFields: ['categoryId', 'model'],
   validateRelations: async (data) => {
     await ensureForeignKey({ model: 'serviceCategory', id: data.categoryId, label: 'categoryId' });
   },
@@ -62,9 +64,10 @@ const baseService = createAdminMasterService({
       model: 'serviceItem',
       fields: {
         categoryId: data.categoryId,
-        name: data.name
+        name: data.name,
+        model: data.model || null
       },
-      label: 'Service Item Name under this Category Group',
+      label: 'Service Item Name for this Model under this Category Group',
       excludeId
     });
   },
@@ -80,6 +83,7 @@ const normalizeHeaderKey = (str) => String(str || '').toLowerCase().replace(/[^a
 const HEADER_ALIASES = {
   id: ['id', 'serviceitemid', 'itemid'],
   name: ['serviceitemname', 'name', 'itemname', 'serviceitem'],
+  model: ['model', 'vehiclemodel', 'truckmodel', 'modelname'],
   categoryName: ['categorygroup', 'category', 'categoryname'],
   price: ['baseprice', 'defaultprice', 'price', 'amount'],
   estimatedMinutes: ['estdurationmins', 'estimatedminutes', 'estimateddurationmins', 'estimatedduration', 'durationmins', 'duration'],
@@ -102,6 +106,7 @@ const resolveColumnMap = (headerRow) => {
   const columnMap = {
     id: null,
     name: null,
+    model: null,
     categoryName: null,
     price: null,
     estimatedMinutes: null,
@@ -184,13 +189,14 @@ const parseSpreadsheetRows = async (fileBuffer) => {
 
     const idRaw = extractCellText(row, colMap.id);
     const name = extractCellText(row, colMap.name);
+    const modelRaw = extractCellText(row, colMap.model);
     const categoryName = extractCellText(row, colMap.categoryName);
     const priceRaw = extractCellText(row, colMap.price);
     const estimatedTimeRaw = extractCellText(row, colMap.estimatedMinutes);
     const descriptionRaw = extractCellText(row, colMap.description);
     const statusRaw = extractCellText(row, colMap.status);
 
-    const hasAnyValue = [idRaw, name, categoryName, priceRaw, estimatedTimeRaw, descriptionRaw, statusRaw]
+    const hasAnyValue = [idRaw, name, modelRaw, categoryName, priceRaw, estimatedTimeRaw, descriptionRaw, statusRaw]
       .some((val) => val !== '');
 
     if (!hasAnyValue) return;
@@ -199,6 +205,7 @@ const parseSpreadsheetRows = async (fileBuffer) => {
       rowNumber,
       idRaw,
       name,
+      model: modelRaw || null,
       categoryName,
       priceRaw,
       estimatedTimeRaw,
@@ -229,6 +236,7 @@ baseService.exportServiceItems = async (query = {}) => {
   if (search) {
     where.OR = [
       { name: { contains: search } },
+      { model: { contains: search } },
       { slug: { contains: search } },
       { description: { contains: search } },
       { category: { is: { name: { contains: search } } } }
@@ -244,6 +252,7 @@ baseService.exportServiceItems = async (query = {}) => {
   return items.map((item) => ({
     id: item.id,
     name: item.name,
+    model: item.model || '',
     categoryGroup: item.category?.name || '',
     basePrice: Number(item.defaultPrice || 0),
     estimatedMinutes: item.estimatedMinutes ?? '',
@@ -262,21 +271,21 @@ baseService.importServiceItems = async (fileBuffer, actorUserId) => {
 
   const byId = new Map();
   const byCategoryAndKey = new Map();
-  const makeCatKey = (categoryId, value) => `${categoryId}::${normalizeString(value)}`;
+  const makeCatModelKey = (categoryId, value, model) => `${categoryId}::${normalizeString(value)}::${normalizeString(model)}`;
 
   const indexItem = (item) => {
     byId.set(item.id, item);
-    byCategoryAndKey.set(makeCatKey(item.categoryId, item.name), item);
+    byCategoryAndKey.set(makeCatModelKey(item.categoryId, item.name, item.model), item);
     if (item.slug) {
-      byCategoryAndKey.set(makeCatKey(item.categoryId, item.slug), item);
+      byCategoryAndKey.set(`${item.categoryId}::slug::${normalizeString(item.slug)}`, item);
     }
   };
 
   const unindexItem = (item) => {
     if (!item) return;
-    byCategoryAndKey.delete(makeCatKey(item.categoryId, item.name));
+    byCategoryAndKey.delete(makeCatModelKey(item.categoryId, item.name, item.model));
     if (item.slug) {
-      byCategoryAndKey.delete(makeCatKey(item.categoryId, item.slug));
+      byCategoryAndKey.delete(`${item.categoryId}::slug::${normalizeString(item.slug)}`);
     }
   };
 
@@ -345,8 +354,15 @@ baseService.importServiceItems = async (fileBuffer, actorUserId) => {
         continue;
       }
 
+      if (row.model && row.model.length > 100) {
+        skippedCount++;
+        errors.push(`Row ${row.rowNumber}: Model cannot exceed 100 characters. Skipped.`);
+        continue;
+      }
+
       const formattedPrice = parsedPrice.toFixed(2);
-      const catNameKey = makeCatKey(category.id, row.name);
+      const catNameKey = makeCatModelKey(category.id, row.name, row.model);
+      const modelLabel = row.model ? ` (${row.model})` : '';
 
       let targetItem = null;
       if (row.idRaw) {
@@ -371,7 +387,7 @@ baseService.importServiceItems = async (fileBuffer, actorUserId) => {
       } else {
         if (seenCategoryNameKeys.has(catNameKey)) {
           skippedCount++;
-          errors.push(`Row ${row.rowNumber}: Duplicate "${row.name}" under "${category.name}" in uploaded file. Skipped.`);
+          errors.push(`Row ${row.rowNumber}: Duplicate "${row.name}"${modelLabel} under "${category.name}" in uploaded file. Skipped.`);
           continue;
         }
         targetItem = byCategoryAndKey.get(catNameKey) || null;
@@ -383,30 +399,33 @@ baseService.importServiceItems = async (fileBuffer, actorUserId) => {
         const conflict = byCategoryAndKey.get(catNameKey);
         if (conflict && conflict.id !== targetItem.id) {
           skippedCount++;
-          errors.push(`Row ${row.rowNumber}: Another item "${conflict.name}" already exists under "${category.name}". Skipped.`);
+          errors.push(`Row ${row.rowNumber}: Another item "${conflict.name}"${modelLabel} already exists under "${category.name}". Skipped.`);
           continue;
         }
 
         const nextIsActive = statusResult.specified ? statusResult.value : targetItem.isActive;
         const priceChanged = Math.abs(Number(targetItem.defaultPrice || 0) - parsedPrice) >= 0.005;
         const nameChanged = targetItem.name !== row.name;
+        const modelChanged = (targetItem.model || null) !== (row.model || null);
         const categoryChanged = targetItem.categoryId !== category.id;
         const durationChanged = (targetItem.estimatedMinutes ?? null) !== durationResult.value;
         const descriptionChanged = (targetItem.description || null) !== row.description;
         const statusChanged = Boolean(targetItem.isActive) !== Boolean(nextIsActive);
 
-        if (!priceChanged && !nameChanged && !categoryChanged && !durationChanged && !descriptionChanged && !statusChanged) {
+        if (!priceChanged && !nameChanged && !modelChanged && !categoryChanged && !durationChanged && !descriptionChanged && !statusChanged) {
           unchangedCount++;
           continue;
         }
 
-        const nextSlug = nameChanged
-          ? await resolveSlug({ model: 'serviceItem', source: row.name, excludeId: targetItem.id })
+        const slugSource = [row.name, row.model].filter(Boolean).join(' ');
+        const nextSlug = (nameChanged || modelChanged)
+          ? await resolveSlug({ model: 'serviceItem', source: slugSource, excludeId: targetItem.id })
           : targetItem.slug;
 
         const updateData = {
           categoryId: category.id,
           name: row.name,
+          model: row.model || null,
           slug: nextSlug,
           description: row.description,
           defaultPrice: formattedPrice,
@@ -441,10 +460,12 @@ baseService.importServiceItems = async (fileBuffer, actorUserId) => {
         updatedCount++;
       } else {
         const nextIsActive = statusResult.specified ? statusResult.value : true;
-        const itemSlug = await resolveSlug({ model: 'serviceItem', source: row.name });
+        const slugSource = [row.name, row.model].filter(Boolean).join(' ');
+        const itemSlug = await resolveSlug({ model: 'serviceItem', source: slugSource });
         const createData = {
           categoryId: category.id,
           name: row.name,
+          model: row.model || null,
           slug: itemSlug,
           description: row.description,
           defaultPrice: formattedPrice,

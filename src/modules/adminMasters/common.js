@@ -297,7 +297,8 @@ const createAdminMasterService = (config) => {
     }
 
     if (config.slugFrom) {
-      data.slug = await resolveSlug({ model: config.model, source: data[config.slugFrom] });
+      const slugSource = typeof config.slugFrom === 'function' ? config.slugFrom(data) : data[config.slugFrom];
+      data.slug = await resolveSlug({ model: config.model, source: slugSource });
     }
 
     if (config.hasIsActive && data.isActive === undefined) {
@@ -346,7 +347,8 @@ const createAdminMasterService = (config) => {
     const data = pickData(payload, config.fields);
 
     if (config.slugFrom) {
-      data.slug = await resolveSlug({ model: config.model, source: data[config.slugFrom], excludeId: recordId });
+      const slugSource = typeof config.slugFrom === 'function' ? config.slugFrom(data) : data[config.slugFrom];
+      data.slug = await resolveSlug({ model: config.model, source: slugSource, excludeId: recordId });
     }
 
     if (config.hasModifiedById) {

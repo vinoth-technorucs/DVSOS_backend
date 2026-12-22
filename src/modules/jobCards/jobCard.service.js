@@ -367,13 +367,16 @@ const getQueryDepartment = (query, user) => {
 const getStatusCode = (status) => String((status && status.statusCode) || '').trim().toUpperCase();
 
 const isRejectedAdditionalService = (service) => {
-  return Boolean(service && service.isAdditional && getStatusCode(service.approvalStatus) === 'REJECTED');
+  if (!service || !service.isAdditional) return false;
+  const approvalCode = getStatusCode(service.approvalStatus);
+  const serviceCode = getStatusCode(service.serviceStatus);
+  return approvalCode === 'REJECTED' || serviceCode === 'REJECTED' || serviceCode === 'CANCELLED';
 };
 
 const isPendingAdditionalService = (service) => {
   if (!service || !service.isAdditional) return false;
+  if (isRejectedAdditionalService(service)) return false;
   const code = getStatusCode(service.approvalStatus);
-  // Treat blank / unknown approval status on additional work as PENDING
   return !code || code === 'PENDING';
 };
 
@@ -2107,15 +2110,32 @@ const updateJobCard = async (id, payload, user) => {
           existingService.approvalStatus = { statusCode: 'REJECTED', statusName: 'Rejected' };
 
           if (existingService.approvalId) {
-            await tx.jobCardApproval.update({
-              where: { id: existingService.approvalId },
-              data: {
-                statusId: rejectedApprovalStatusId,
-                customerResponse: 'Rejected by supervisor (Customer unreachable / No response)',
-                respondedAt: new Date(),
-                modifiedById: user && user.userId ? user.userId : null
-              }
+            const siblingServices = (existingJobCard.services || []).filter(
+              (s) => s.approvalId === existingService.approvalId
+            );
+            const allSiblingsRejected = siblingServices.length > 0 && siblingServices.every((s) => {
+              const sCode = getStatusCode(s.serviceStatus);
+              const aCode = getStatusCode(s.approvalStatus);
+              return aCode === 'REJECTED' || sCode === 'REJECTED' || sCode === 'CANCELLED';
             });
+
+            if (allSiblingsRejected) {
+              const parentApproval = await tx.jobCardApproval.findUnique({
+                where: { id: existingService.approvalId },
+                select: { id: true, respondedAt: true }
+              });
+              if (parentApproval && !parentApproval.respondedAt) {
+                await tx.jobCardApproval.update({
+                  where: { id: existingService.approvalId },
+                  data: {
+                    statusId: rejectedApprovalStatusId,
+                    customerResponse: 'Rejected by supervisor (Customer unreachable / No response)',
+                    respondedAt: new Date(),
+                    modifiedById: user && user.userId ? user.userId : null
+                  }
+                });
+              }
+            }
           }
         }
       }

@@ -50,6 +50,7 @@ const toServiceItemResource = (serviceItem, pricingProfile = null, isAdmin = fal
     id: serviceItem.id,
     categoryId: serviceItem.categoryId,
     name: serviceItem.name,
+    model: serviceItem.model || null,
     slug: serviceItem.slug,
     description: serviceItem.description,
     basePrice: adjustedPrice,
@@ -170,13 +171,16 @@ const ensureActiveCategoryExists = async (categoryId) => {
   return category;
 };
 
-const buildServiceItemData = async ({ categoryId, name, slug, description, basePrice, estimatedMinutes }, excludeId) => {
+const buildServiceItemData = async ({ categoryId, name, model, slug, description, basePrice, estimatedMinutes }, excludeId) => {
   const normalizedName = name.trim();
-  const normalizedSlug = await resolveServiceItemSlug({ name: normalizedName, slug, excludeId });
+  const normalizedModel = model ? String(model).trim() : null;
+  const slugSource = [normalizedName, normalizedModel].filter(Boolean).join(' ');
+  const normalizedSlug = await resolveServiceItemSlug({ name: slugSource, slug, excludeId });
 
   return {
     categoryId: Number(categoryId),
     name: normalizedName,
+    model: normalizedModel,
     slug: normalizedSlug,
     description: description ? description.trim() : null,
     defaultPrice: basePrice === undefined || basePrice === null || basePrice === '' ? 0 : Number(basePrice),
@@ -195,11 +199,12 @@ const createServiceItem = async (payload, actorUserId) => {
   const existingWithSameName = await prisma.serviceItem.findFirst({
     where: {
       categoryId: data.categoryId,
-      name: data.name
+      name: data.name,
+      model: data.model || null
     }
   });
   if (existingWithSameName) {
-    throw createHttpError(409, 'Service Item Name under this Category Group already exists');
+    throw createHttpError(409, 'Service Item Name for this Model under this Category Group already exists');
   }
 
   return prisma.$transaction(async (tx) => {
@@ -236,11 +241,12 @@ const updateServiceItem = async (identifier, payload, actorUserId) => {
     where: {
       categoryId: data.categoryId,
       name: data.name,
+      model: data.model || null,
       id: { not: existingServiceItem.id }
     }
   });
   if (existingWithSameName) {
-    throw createHttpError(409, 'Service Item Name under this Category Group already exists');
+    throw createHttpError(409, 'Service Item Name for this Model under this Category Group already exists');
   }
 
   return prisma.$transaction(async (tx) => {
@@ -274,6 +280,7 @@ const listServiceItems = async (query, user, options = {}) => {
   const limit = parseLimit(query.limit, defaultLimit, maxLimit);
   const search = query.search ? query.search.trim() : undefined;
   const categoryId = parseOptionalPositiveInt(query.categoryId);
+  const model = query.model ? String(query.model).trim() : undefined;
   const isActive = forceActive ? true : parseBooleanFilter(query.isActive);
 
   const [result, pricingProfile] = await Promise.all([
@@ -282,6 +289,7 @@ const listServiceItems = async (query, user, options = {}) => {
       limit,
       search,
       categoryId,
+      model,
       isActive,
       onlyActiveCategory
     }),
