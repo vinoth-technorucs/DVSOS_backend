@@ -1,4 +1,8 @@
 const { createValidation, apiResponse } = require('../common');
+const {
+  normalizeStoredServiceItemName,
+  normalizeStoredServiceItemModel
+} = require('../../../common/utils/serviceItemUniqueness.util');
 
 const validation = createValidation([
   { name: 'categoryId', type: 'int' },
@@ -7,6 +11,18 @@ const validation = createValidation([
   { name: 'defaultPrice', type: 'decimal' },
   { name: 'description', type: 'string', required: false, maxLength: 200 }
 ]);
+
+const baseValidatePayload = validation.validatePayload;
+
+validation.validatePayload = (req, res, next) => {
+  if (req.body && typeof req.body.name === 'string') {
+    req.body.name = normalizeStoredServiceItemName(req.body.name);
+  }
+  if (req.body && typeof req.body.model === 'string') {
+    req.body.model = normalizeStoredServiceItemModel(req.body.model);
+  }
+  return baseValidatePayload(req, res, next);
+};
 
 const slugRegex = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 

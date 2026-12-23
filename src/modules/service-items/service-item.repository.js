@@ -1,4 +1,5 @@
 const prisma = require('../../config/db');
+const { findDuplicateServiceItem: findDuplicateServiceItemRecord } = require('../../common/utils/serviceItemUniqueness.util');
 
 const categorySummarySelect = {
   id: true,
@@ -93,6 +94,10 @@ const findServiceItemBySlug = (slug, excludeId, { onlyActive = false, onlyActive
   });
 };
 
+const findDuplicateServiceItem = ({ name, model, excludeId }) => {
+  return findDuplicateServiceItemRecord(prisma, { name, model, excludeId });
+};
+
 const findServiceItemByIdentifier = (identifier, options = {}) => {
   const parsedId = Number(identifier);
   const isNumericId = Number.isInteger(parsedId) && parsedId > 0;
@@ -135,6 +140,7 @@ module.exports = {
   findServiceItemById,
   findServiceItemBySlug,
   findServiceItemByIdentifier,
+  findDuplicateServiceItem,
   findCategoryById,
   listServiceItems
 };

@@ -1,5 +1,10 @@
 const serviceItemRepository = require('./service-item.repository');
 const { generateSlug, generateUniqueSlug } = require('../../common/utils/slug.util');
+const {
+  normalizeStoredServiceItemName,
+  normalizeStoredServiceItemModel,
+  createDuplicateServiceItemError
+} = require('../../common/utils/serviceItemUniqueness.util');
 const prisma = require('../../config/db');
 const { createAuditLog, buildChangeDetails } = require('../../common/utils/audit.util');
 const { parsePositiveInt, parseLimit } = require('../../common/utils/pagination.util');
@@ -172,8 +177,8 @@ const ensureActiveCategoryExists = async (categoryId) => {
 };
 
 const buildServiceItemData = async ({ categoryId, name, model, slug, description, basePrice, estimatedMinutes }, excludeId) => {
-  const normalizedName = name.trim();
-  const normalizedModel = model ? String(model).trim() : null;
+  const normalizedName = normalizeStoredServiceItemName(name);
+  const normalizedModel = normalizeStoredServiceItemModel(model);
   const slugSource = [normalizedName, normalizedModel].filter(Boolean).join(' ');
   const normalizedSlug = await resolveServiceItemSlug({ name: slugSource, slug, excludeId });
 
@@ -196,15 +201,12 @@ const createServiceItem = async (payload, actorUserId) => {
 
   await ensureActiveCategoryExists(data.categoryId);
 
-  const existingWithSameName = await prisma.serviceItem.findFirst({
-    where: {
-      categoryId: data.categoryId,
-      name: data.name,
-      model: data.model || null
-    }
+  const existingWithSameName = await serviceItemRepository.findDuplicateServiceItem({
+    name: data.name,
+    model: data.model
   });
   if (existingWithSameName) {
-    throw createHttpError(409, 'Service Item Name for this Model under this Category Group already exists');
+    throw createDuplicateServiceItemError(data.name, data.model);
   }
 
   return prisma.$transaction(async (tx) => {
@@ -237,16 +239,13 @@ const updateServiceItem = async (identifier, payload, actorUserId) => {
 
   await ensureActiveCategoryExists(data.categoryId);
 
-  const existingWithSameName = await prisma.serviceItem.findFirst({
-    where: {
-      categoryId: data.categoryId,
-      name: data.name,
-      model: data.model || null,
-      id: { not: existingServiceItem.id }
-    }
+  const existingWithSameName = await serviceItemRepository.findDuplicateServiceItem({
+    name: data.name,
+    model: data.model,
+    excludeId: existingServiceItem.id
   });
   if (existingWithSameName) {
-    throw createHttpError(409, 'Service Item Name for this Model under this Category Group already exists');
+    throw createDuplicateServiceItemError(data.name, data.model);
   }
 
   return prisma.$transaction(async (tx) => {

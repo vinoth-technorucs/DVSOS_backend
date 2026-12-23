@@ -6,11 +6,18 @@ const {
   parsePositiveInt,
   parseBooleanFilter,
   ensureForeignKey,
-  ensureUniqueComposite,
   resolveSlug,
   prisma
 } = require('../common');
 const { createAuditLog, buildChangeDetails } = require('../../../common/utils/audit.util');
+const {
+  normalizeStoredServiceItemName,
+  normalizeStoredServiceItemModel,
+  buildServiceItemUniqueKey,
+  buildDuplicateServiceItemMessage,
+  createDuplicateServiceItemError,
+  findDuplicateServiceItem
+} = require('../../../common/utils/serviceItemUniqueness.util');
 
 const serviceItemSelect = {
   id: true,
@@ -59,17 +66,21 @@ const baseService = createAdminMasterService({
   validateRelations: async (data) => {
     await ensureForeignKey({ model: 'serviceCategory', id: data.categoryId, label: 'categoryId' });
   },
-  validateUnique: async (data, excludeId) => {
-    await ensureUniqueComposite({
-      model: 'serviceItem',
-      fields: {
-        categoryId: data.categoryId,
-        name: data.name,
-        model: data.model || null
-      },
-      label: 'Service Item Name for this Model under this Category Group',
+  validateUnique: async (data, excludeId, currentRecord) => {
+    const candidateName = data.name !== undefined ? data.name : currentRecord?.name;
+    const candidateModel = Object.prototype.hasOwnProperty.call(data, 'model')
+      ? data.model
+      : currentRecord?.model;
+
+    const duplicate = await findDuplicateServiceItem(prisma, {
+      name: candidateName,
+      model: candidateModel,
       excludeId
     });
+
+    if (duplicate) {
+      throw createDuplicateServiceItemError(candidateName, candidateModel);
+    }
   },
   recordName: (serviceItem) => serviceItem.name
 });
@@ -204,8 +215,8 @@ const parseSpreadsheetRows = async (fileBuffer) => {
     rows.push({
       rowNumber,
       idRaw,
-      name,
-      model: modelRaw || null,
+      name: normalizeStoredServiceItemName(name),
+      model: normalizeStoredServiceItemModel(modelRaw),
       categoryName,
       priceRaw,
       estimatedTimeRaw,
@@ -270,23 +281,16 @@ baseService.importServiceItems = async (fileBuffer, actorUserId) => {
   ]);
 
   const byId = new Map();
-  const byCategoryAndKey = new Map();
-  const makeCatModelKey = (categoryId, value, model) => `${categoryId}::${normalizeString(value)}::${normalizeString(model)}`;
+  const byNameAndModel = new Map();
 
   const indexItem = (item) => {
     byId.set(item.id, item);
-    byCategoryAndKey.set(makeCatModelKey(item.categoryId, item.name, item.model), item);
-    if (item.slug) {
-      byCategoryAndKey.set(`${item.categoryId}::slug::${normalizeString(item.slug)}`, item);
-    }
+    byNameAndModel.set(buildServiceItemUniqueKey(item.name, item.model), item);
   };
 
   const unindexItem = (item) => {
     if (!item) return;
-    byCategoryAndKey.delete(makeCatModelKey(item.categoryId, item.name, item.model));
-    if (item.slug) {
-      byCategoryAndKey.delete(`${item.categoryId}::slug::${normalizeString(item.slug)}`);
-    }
+    byNameAndModel.delete(buildServiceItemUniqueKey(item.name, item.model));
   };
 
   allItems.forEach(indexItem);
@@ -302,7 +306,7 @@ baseService.importServiceItems = async (fileBuffer, actorUserId) => {
   let skippedCount = 0;
   const errors = [];
   const seenRowIds = new Set();
-  const seenCategoryNameKeys = new Set();
+  const seenNameModelKeys = new Set();
 
   for (const row of rows) {
     try {
@@ -361,8 +365,7 @@ baseService.importServiceItems = async (fileBuffer, actorUserId) => {
       }
 
       const formattedPrice = parsedPrice.toFixed(2);
-      const catNameKey = makeCatModelKey(category.id, row.name, row.model);
-      const modelLabel = row.model ? ` (${row.model})` : '';
+      const nameModelKey = buildServiceItemUniqueKey(row.name, row.model);
 
       let targetItem = null;
       if (row.idRaw) {
@@ -385,21 +388,21 @@ baseService.importServiceItems = async (fileBuffer, actorUserId) => {
         }
         seenRowIds.add(parsedId);
       } else {
-        if (seenCategoryNameKeys.has(catNameKey)) {
+        if (seenNameModelKeys.has(nameModelKey)) {
           skippedCount++;
-          errors.push(`Row ${row.rowNumber}: Duplicate "${row.name}"${modelLabel} under "${category.name}" in uploaded file. Skipped.`);
+          errors.push(`Row ${row.rowNumber}: Duplicate in uploaded file - ${buildDuplicateServiceItemMessage(row.name, row.model)}. Skipped.`);
           continue;
         }
-        targetItem = byCategoryAndKey.get(catNameKey) || null;
+        targetItem = byNameAndModel.get(nameModelKey) || null;
       }
 
-      seenCategoryNameKeys.add(catNameKey);
+      seenNameModelKeys.add(nameModelKey);
 
       if (targetItem) {
-        const conflict = byCategoryAndKey.get(catNameKey);
+        const conflict = byNameAndModel.get(nameModelKey);
         if (conflict && conflict.id !== targetItem.id) {
           skippedCount++;
-          errors.push(`Row ${row.rowNumber}: Another item "${conflict.name}"${modelLabel} already exists under "${category.name}". Skipped.`);
+          errors.push(`Row ${row.rowNumber}: ${buildDuplicateServiceItemMessage(row.name, row.model)}. Skipped.`);
           continue;
         }
 

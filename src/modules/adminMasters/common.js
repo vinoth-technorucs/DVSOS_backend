@@ -262,7 +262,7 @@ const createAdminMasterService = (config) => {
     }
   };
 
-  const validateUnique = async (data, excludeId) => {
+  const validateUnique = async (data, excludeId, currentRecord = null) => {
     for (const unique of config.uniqueFields || []) {
       await ensureUniqueField({
         model: config.model,
@@ -274,7 +274,7 @@ const createAdminMasterService = (config) => {
     }
 
     if (config.validateUnique) {
-      await config.validateUnique(data, excludeId);
+      await config.validateUnique(data, excludeId, currentRecord);
     }
   };
 
@@ -356,7 +356,7 @@ const createAdminMasterService = (config) => {
     }
 
     await validateRelations(data);
-    await validateUnique(data, recordId);
+    await validateUnique(data, recordId, currentRecord);
 
     return prisma.$transaction(async (tx) => {
       const record = await tx[config.model].update({
