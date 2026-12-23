@@ -627,7 +627,7 @@ const getInvoices = async (query) => {
       },
       vehicle: {
         registrationNo: jc.vehicle?.registrationNo || '',
-        makeModel: [jc.vehicle?.brand?.name, jc.vehicle?.model].filter(Boolean).join(' ')
+        makeModel: jc.vehicle?.model || ''
       },
       serviceSubtotal: roundCurrency(serviceSubtotal),
       discountType: jc.discountType || 'NONE',
@@ -717,7 +717,7 @@ const getInvoiceBreakdown = async (jobCardId) => {
     },
     vehicle: {
       registrationNo: jc.vehicle?.registrationNo || '',
-      makeModel: [jc.vehicle?.brand?.name, jc.vehicle?.model, jc.vehicle?.variant].filter(Boolean).join(' ')
+      makeModel: jc.vehicle?.model || ''
     },
     items,
     summary: {

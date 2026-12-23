@@ -127,9 +127,7 @@ const formatJobCard = (jobCard) => {
       registrationNo: jobCard.vehicle?.registrationNo || '',
       model: jobCard.vehicle?.model || '',
       brand: jobCard.vehicle?.brand?.name || '',
-      makeModel: jobCard.vehicle?.model
-        ? `${jobCard.vehicle?.brand?.name || ''} ${jobCard.vehicle.model}`.trim()
-        : (jobCard.vehicle?.brand?.name || 'Unknown')
+      makeModel: jobCard.vehicle?.model || 'Unknown'
     },
     customer: {
       fullName: jobCard.customer?.fullName || '',

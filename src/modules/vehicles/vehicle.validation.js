@@ -24,7 +24,7 @@ const validateIdParam = (req, res, next) => {
 };
 
 const validateVehiclePayload = (req, res, next) => {
-  const { vehicleNumber, ownerName, mobile, brand, makeModel, status, fuelType } = req.body || {};
+  const { vehicleNumber, ownerName, mobile, makeModel, status, fuelType } = req.body || {};
 
   if (!isNonEmptyString(vehicleNumber)) {
     return sendValidationError(res, 'Registration Number is required');
@@ -35,19 +35,11 @@ const validateVehiclePayload = (req, res, next) => {
     return sendValidationError(res, 'Invalid Vehicle Number format (e.g., TN12AK8776 or MH 12 AB 1234)');
   }
 
-  if (!brand) {
-    return sendValidationError(res, 'Brand is required');
-  }
-
   if (!isNonEmptyString(makeModel)) {
     return sendValidationError(res, 'Model is required');
   }
 
-  if (!isNonEmptyString(fuelType)) {
-    return sendValidationError(res, 'Fuel Type is required');
-  }
-  
-  if (/^\d+$/.test(fuelType.trim()) || !/[a-zA-Z]/.test(fuelType.trim())) {
+  if (isNonEmptyString(fuelType) && (/^\d+$/.test(fuelType.trim()) || !/[a-zA-Z]/.test(fuelType.trim()))) {
     return sendValidationError(res, 'Fuel Type must contain at least one letter and cannot be fully numeric');
   }
 

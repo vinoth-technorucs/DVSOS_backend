@@ -337,7 +337,7 @@ const toAdditionalWorkListResource = (approval) => {
     customerName: approval.jobCard && approval.jobCard.customer ? approval.jobCard.customer.fullName : null,
     customerMobile: approval.jobCard && approval.jobCard.customer ? approval.jobCard.customer.mobileNo : null,
     makeModel: approval.jobCard && approval.jobCard.vehicle
-      ? [approval.jobCard.vehicle.brand && approval.jobCard.vehicle.brand.name, approval.jobCard.vehicle.model].filter(Boolean).join(' ')
+      ? (approval.jobCard.vehicle.model || null)
       : null,
     locationId: approval.jobCard ? approval.jobCard.locationId : null,
     mechanicExplanation: approval.mechanicExplanation || approval.mechanic_explanation || null,
@@ -714,7 +714,7 @@ const buildJobCardResource = (jobCard) => {
     vehicleNumber: jobCard.vehicle ? jobCard.vehicle.registrationNo : null,
     ownerName: jobCard.customer ? jobCard.customer.fullName : null,
     ownerMobile: jobCard.customer ? jobCard.customer.mobileNo : null,
-    makeModel: jobCard.vehicle ? [jobCard.vehicle.brand && jobCard.vehicle.brand.name, jobCard.vehicle.model].filter(Boolean).join(' ') : null,
+    makeModel: jobCard.vehicle ? (jobCard.vehicle.model || null) : null,
     status: jobCard.currentStatus ? jobCard.currentStatus.statusCode : null,
     approvalStatus: jobCard.approvalStatus ? jobCard.approvalStatus.statusCode : null,
     createdAt: jobCard.createdAt,

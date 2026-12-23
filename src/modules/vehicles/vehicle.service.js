@@ -172,8 +172,8 @@ const updateVehicle = async (idOrSlug, data, user) => {
       data: {
         registrationNo: data.vehicleNumber,
         model: data.makeModel,
-        variant: data.type,
-        fuelType: data.fuelType,
+        ...(data.type !== undefined ? { variant: data.type } : {}),
+        ...(data.fuelType !== undefined ? { fuelType: data.fuelType } : {}),
         isActive: data.status ? data.status === 'ACTIVE' : undefined,
         modifiedBy: user ? { connect: { id: user.userId || user.id } } : undefined,
         customer: {
