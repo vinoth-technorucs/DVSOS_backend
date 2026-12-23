@@ -24,12 +24,71 @@ const getStartOfToday = () => {
  * @param {Object} [params.tx] Optional prisma transaction client
  * @returns {Promise<Object|null>} The assigned advisor user or null if none available.
  */
+const getAdvisorWorkloadCounts = async ({ client = prisma, locationId, advisorIds, startOfToday = getStartOfToday() }) => {
+  if (!Array.isArray(advisorIds) || advisorIds.length === 0) {
+    return new Map();
+  }
+
+  const baseWhere = {
+    ...(locationId ? { locationId: Number(locationId) } : {}),
+    assignedAdvisorId: { in: advisorIds }
+  };
+
+  const [pendingGroups, jobCardGroups] = await Promise.all([
+    client.gateEntry.groupBy({
+      by: ['assignedAdvisorId'],
+      where: {
+        ...baseWhere,
+        entryTime: { gte: startOfToday },
+        exitTime: null,
+        jobCards: { none: {} }
+      },
+      _count: { id: true }
+    }),
+    client.gateEntry.groupBy({
+      by: ['assignedAdvisorId'],
+      where: {
+        ...baseWhere,
+        OR: [
+          {
+            entryTime: { gte: startOfToday },
+            jobCards: { some: {} }
+          },
+          {
+            jobCards: {
+              some: {
+                createdAt: { gte: startOfToday }
+              }
+            }
+          }
+        ]
+      },
+      _count: { id: true }
+    })
+  ]);
+
+  const pendingMap = new Map(pendingGroups.map((g) => [g.assignedAdvisorId, g._count.id]));
+  const jobCardMap = new Map(jobCardGroups.map((g) => [g.assignedAdvisorId, g._count.id]));
+  const countsMap = new Map();
+
+  for (const advisorId of advisorIds) {
+    const pendingCount = pendingMap.get(advisorId) || 0;
+    const jobCardCount = jobCardMap.get(advisorId) || 0;
+    countsMap.set(advisorId, {
+      pendingCount,
+      jobCardCount,
+      totalCount: pendingCount + jobCardCount
+    });
+  }
+
+  return countsMap;
+};
+
 const assignNextAdvisor = async ({ locationId, tx }) => {
   const client = tx || prisma;
   const numLocationId = Number(locationId);
   const startOfToday = getStartOfToday();
 
-  // Find all active advisors for this location who have logged in today
   const eligibleAdvisors = await client.user.findMany({
     where: {
       locationId: numLocationId,
@@ -59,28 +118,24 @@ const assignNextAdvisor = async ({ locationId, tx }) => {
     return null;
   }
 
-  const advisorsWithWorkload = await Promise.all(
-    eligibleAdvisors.map(async (advisor) => {
-      const pendingCount = await client.gateEntry.count({
-        where: {
-          locationId: numLocationId,
-          assignedAdvisorId: advisor.id,
-          exitTime: null,
-          jobCards: {
-            none: {}
-          }
-        }
-      });
-      return {
-        advisor,
-        pendingCount
-      };
-    })
-  );
+  const workloadMap = await getAdvisorWorkloadCounts({
+    client,
+    locationId: numLocationId,
+    advisorIds: eligibleAdvisors.map((advisor) => advisor.id),
+    startOfToday
+  });
 
-  const minPendingCount = Math.min(...advisorsWithWorkload.map((a) => a.pendingCount));
+  const advisorsWithWorkload = eligibleAdvisors.map((advisor) => {
+    const counts = workloadMap.get(advisor.id) || { pendingCount: 0, jobCardCount: 0, totalCount: 0 };
+    return {
+      advisor,
+      ...counts
+    };
+  });
+
+  const minTotalCount = Math.min(...advisorsWithWorkload.map((a) => a.totalCount));
   const candidateAdvisors = advisorsWithWorkload
-    .filter((a) => a.pendingCount === minPendingCount)
+    .filter((a) => a.totalCount === minTotalCount)
     .map((a) => a.advisor);
 
   if (candidateAdvisors.length === 1) {
@@ -431,6 +486,7 @@ module.exports = {
   ADVISOR_ROLE_SLUGS,
   UNASSIGNED_ALERT_ROLE_SLUGS,
   getStartOfToday,
+  getAdvisorWorkloadCounts,
   assignNextAdvisor,
   notifyAssignment,
   notifyGateEntryCreated,

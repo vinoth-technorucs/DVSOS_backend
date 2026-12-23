@@ -299,6 +299,8 @@ const listAdvisors = async (query, user) => {
     employeeCode: advisor.employeeCode,
     locationId: advisor.locationId,
     pendingCount: advisor.pendingCount,
+    jobCardCount: advisor.jobCardCount,
+    totalCount: advisor.totalCount,
     loggedInToday: Boolean(advisor.lastLoginAt && new Date(advisor.lastLoginAt) >= startOfToday)
   }));
 };

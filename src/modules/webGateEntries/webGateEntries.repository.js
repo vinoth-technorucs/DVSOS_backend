@@ -1,5 +1,8 @@
 const prisma = require('../../config/db');
-const { ADVISOR_ROLE_SLUGS } = require('../advisorAssignment/advisorAssignment.service');
+const {
+  ADVISOR_ROLE_SLUGS,
+  getAdvisorWorkloadCounts
+} = require('../advisorAssignment/advisorAssignment.service');
 
 const findActiveAdvisorsByLocation = async (locationId) => {
   const advisors = await prisma.user.findMany({
@@ -27,25 +30,19 @@ const findActiveAdvisorsByLocation = async (locationId) => {
     return [];
   }
 
-  const pendingGroups = await prisma.gateEntry.groupBy({
-    by: ['assignedAdvisorId'],
-    where: {
-      ...(locationId ? { locationId: Number(locationId) } : {}),
-      assignedAdvisorId: { in: advisors.map((a) => a.id) },
-      exitTime: null,
-      jobCards: { none: {} }
-    },
-    _count: { id: true }
+  const workloadMap = await getAdvisorWorkloadCounts({
+    client: prisma,
+    locationId,
+    advisorIds: advisors.map((a) => a.id)
   });
 
-  const pendingMap = new Map(
-    pendingGroups.map((g) => [g.assignedAdvisorId, g._count.id])
-  );
-
-  return advisors.map((advisor) => ({
-    ...advisor,
-    pendingCount: pendingMap.get(advisor.id) || 0
-  }));
+  return advisors.map((advisor) => {
+    const counts = workloadMap.get(advisor.id) || { pendingCount: 0, jobCardCount: 0, totalCount: 0 };
+    return {
+      ...advisor,
+      ...counts
+    };
+  });
 };
 
 const findGateEntryForAssignment = async (gateEntryId, tx = prisma) => {
